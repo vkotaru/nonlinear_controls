@@ -1,19 +1,19 @@
-#ifndef NONLINEAR_CONTROLS_H
-#define NONLINEAR_CONTROLS_H
+#ifndef NONLINEAR_CONTROLS_NONLINEAR_CONTROLS_H_
+#define NONLINEAR_CONTROLS_NONLINEAR_CONTROLS_H_
 
 // common
+#include "common/constants.h"
 #include "common/log.hpp"
+#include "common/qpoases_eigen.hpp"
 #include "common/utils.hpp"
 
 // data types
 #include "data_types/data_types.hpp"
 
 // controls
-#include "controls/SO3_clf.h"
-#include "controls/linear_mpc.hpp"
-#include "controls/mpc_qpoases.hpp"
+#include "controls/controllers.h"
 
 // dynamics
 #include "dynamics/point_mass.hpp"
 
-#endif  // NONLINEAR_CONTROLS_H
+#endif  // NONLINEAR_CONTROLS_NONLINEAR_CONTROLS_H_

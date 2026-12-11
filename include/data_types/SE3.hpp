@@ -1,66 +1,69 @@
-#ifndef NLC_SE3_HPP
-#define NLC_SE3_HPP
+#ifndef NONLINEAR_CONTROLS_DATA_TYPES_SE3_HPP_
+#define NONLINEAR_CONTROLS_DATA_TYPES_SE3_HPP_
 
-#include <eigen3/Eigen/Dense>
-#include <eigen3/unsupported/Eigen/MatrixFunctions>
+#include <Eigen/Dense>
 
-#include "SO3.hpp"
-#include "manifolds.hpp"
+#include <sstream>
+
+#include "data_types/SO3.hpp"
 
 namespace nonlinear_controls {
-using namespace manifolds;
 
+/**
+ * @brief State on the tangent bundle \f$TSE(3)\f$ (position, velocity, acceleration, attitude).
+ */
 class TSE3 : public TSO3 {
 public:
-  TSE3() : TSO3() {}
-  ~TSE3() = default;
+  EIGEN_MAKE_ALIGNED_OPERATOR_NEW
 
-  Eigen::Vector3d position{};
-  Eigen::Vector3d velocity{};
-  Eigen::Vector3d acceleration{};  // feed-forward
+  TSE3() = default;
+  TSE3(const TSE3&) = default;
+  TSE3(TSE3&&) noexcept = default;
+  TSE3& operator=(const TSE3&) = default;
+  TSE3& operator=(TSE3&&) noexcept = default;
+  ~TSE3() override = default;
 
-  TSE3& operator=(const TSE3& other) {
-    this->position = other.position;
-    this->velocity = other.velocity;
-    this->acceleration = other.acceleration;
-    this->R = other.R;
-    this->Omega = other.Omega;
-    this->d_omega = other.d_omega;
-    return *this;
-  }
+  Eigen::Vector3d position{Eigen::Vector3d::Zero()};      ///< Inertial position [m]
+  Eigen::Vector3d velocity{Eigen::Vector3d::Zero()};      ///< Inertial velocity [m/s]
+  Eigen::Vector3d acceleration{Eigen::Vector3d::Zero()};  ///< Feed-forward acceleration [m/s^2]
 
+  /// @brief Log translational and rotational state via Logger::info.
   void print() const override {
     std::ostringstream oss;
-    oss << "position: " << this->position.transpose()
-        << "\nvelocity: " << this->velocity.transpose();
-    Logger::INFO(oss.str());
+    oss << "position: " << position.transpose() << "\nvelocity: " << velocity.transpose();
+    Logger::info(oss.str());
     TSO3::print();
   }
 
-  Eigen::Matrix<double, 12, 1> error(const TSE3& other) {
-    //    std::cout << "this " << std::endl;
-    //    this->print();
-    //    std::cout << "other" << std::endl;
-    //    other.print();
+  /**
+   * @brief Compute stacked 12D error \f$[e_x; e_v; e_R; e_\Omega]\f$.
+   * @param other Desired \f$TSE(3)\f$ state.
+   * @return 12D error vector.
+   */
+  [[nodiscard]] Eigen::Matrix<double, 12, 1> error(const TSE3& other) const {
+    const Eigen::Vector3d pos_err = position - other.position;
+    const Eigen::Vector3d vel_err = velocity - other.velocity;
+    const Eigen::Vector3d rot_err = rotation.error(other.rotation);
+    const Eigen::Vector3d ang_vel_err = omega - rotation.transpose() * other.rotation * other.omega;
 
-    Eigen::Vector3d pos_err = this->position - other.position;
-    Eigen::Vector3d vel_err = this->velocity - other.velocity;
-    Eigen::Vector3d rot_err = this->R.error(other.R);
-    Eigen::Vector3d ang_vel_err = this->Omega - this->R.transpose() * other.R * other.Omega;
-
-    return (Eigen::Matrix<double, 12, 1>() << pos_err, vel_err, rot_err, ang_vel_err).finished();
+    Eigen::Matrix<double, 12, 1> err;
+    err << pos_err, vel_err, rot_err, ang_vel_err;
+    return err;
   }
 
-  Eigen::Matrix<double, 12, 1> operator-(const TSE3& other) { return this->error(other); }
+  /// @brief Shorthand for @ref error.
+  Eigen::Matrix<double, 12, 1> operator-(const TSE3& other) const { return error(other); }
 
-  TSO3 extract_tso3() {
+  /// @brief Extract the rotational \f$TSO(3)\f$ component including @ref d_omega.
+  [[nodiscard]] TSO3 extract_tso3() const {
     TSO3 att;
-    att.R = this->R;
-    att.Omega = this->Omega;
+    att.rotation = rotation;
+    att.omega = omega;
+    att.d_omega = d_omega;
     return att;
   }
 };
 
 }  // namespace nonlinear_controls
 
-#endif  // NLC_SE3_HPP
+#endif  // NONLINEAR_CONTROLS_DATA_TYPES_SE3_HPP_
