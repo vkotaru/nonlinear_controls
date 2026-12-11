@@ -1,136 +1,134 @@
-#include <eigen3/Eigen/Dense>
+#include <Eigen/Dense>
+
+#include <algorithm>
+#include <iomanip>
 #include <iostream>
+#include <string>
 #include <vector>
 
-#include "matplotlibcpp.h"
 #include "nonlinear_controls.h"
 
-namespace plt = matplotlibcpp;
 namespace nlc = nonlinear_controls;
 
-void run_simulation(const int horizon) {
-  nlc::Logger::INFO("Testing 3D position MPC with LTI Dynamics... ");
+namespace {
 
-  //
-  // simulation parameters
-  //
-  double h = 1. / 200.;
-  const double simulate_for_seconds = 10;
-  int MAX_ITER_STEPS = int(simulate_for_seconds / h);
+int run_simulation(int horizon, const std::string& csv_path) {
+  nlc::Logger::info("Running 3D point-mass LTI MPC simulation...");
 
-  //
-  // dynamics
-  //
-  nlc::PointMass3D dynamics_{h};
+  static constexpr double kDt = 1.0 / 200.0;
+  static constexpr double kSimulateSeconds = 5.0;
+  static constexpr int kMaxSteps = static_cast<int>(kSimulateSeconds / kDt);
+  static constexpr int kNx = 6;
+  static constexpr int kNu = 3;
 
-  //
-  // controller
-  //
-  int nx = 6, nu = 3, N = horizon;
+  nlc::PointMass3D dynamics(kDt);
+  nlc::MPCQPOases controller(horizon, kNx, kNu);
+  controller.init_dynamics(dynamics.a(), dynamics.b());
 
-  nlc::Logger::STATUS("Initializing qpOASES MPC solver");
-  nlc::MPCQPOases controller_(N, nx, nu);
+  nlc::VectorXd q_diag(kNx);
+  q_diag << 20.0, 20.0, 10.0, 20.0, 20.0, 20.0;
+  const nlc::MatrixXd q = q_diag.asDiagonal();
+  const nlc::MatrixXd r = Eigen::Matrix3d::Identity();
 
-  controller_.init_dynamics(dynamics_.A(), dynamics_.B());
+  nlc::MatrixXd p(kNx, kNx);
+  p << 4.8221, 0.0, 0.0, 0.8945, 0.0, 0.0, 0.0, 4.8221, 0.0, 0.0, 0.8945, 0.0, 0.0, 0.0, 3.2500,
+      0.0, 0.0, 0.8945, 0.8945, 0.0, 0.0, 1.0861, 0.0, 0.0, 0.0, 0.8945, 0.0, 0.0, 1.0861, 0.0, 0.0,
+      0.0, 0.8945, 0.0, 0.0, 1.0861;
+  p *= 1.0e3;
+  controller.set_gains(q, p, r);
 
-  nlc::VectorXd q, r;
-  q.resize(nx);
-  r.resize(nu);
-  q << 20, 20, 10, 20, 20, 20;
-  r << 1, 1, 1;
-  // gains
-  nlc::MatrixXd Q, P, R;
-  Q.resize(nx, nx);
-  P.resize(nx, nx);
-  R.resize(nu, nu);
-  Q = q.asDiagonal();
-  P << 4.8221, 0, 0, 0.8945, 0, 0, 0, 4.8221, 0, 0, 0.8945, 0, 0, 0, 3.2500, 0, 0, 0.8945, 0.8945,
-      0, 0, 1.0861, 0, 0, 0, 0.8945, 0, 0, 1.0861, 0, 0, 0, 0.8945, 0, 0, 1.0861;
-  P = 1e3 * P;
-  R = r.asDiagonal();
-  controller_.set_gains(Q, P, R);
-  // state & input bounds
-  Eigen::Matrix<double, 6, 1> state_lb, state_ub;
-  Eigen::Matrix<double, 3, 1> input_lb, input_ub;
+  Eigen::Matrix<double, kNx, 1> state_lb;
+  Eigen::Matrix<double, kNx, 1> state_ub;
+  state_lb << -2.0, -2.5, 0.0, -2.0, -2.0, -2.0;
+  state_ub << 2.0, 2.5, 4.0, 2.0, 2.0, 2.0;
 
-  state_lb << -2., -2.5, 0., -2, -2, -2;
-  state_ub << 2., 2.5, 4., 2., 2., 2;
+  const Eigen::Vector3d input_lb = -nlc::constants::kGravity * Eigen::Vector3d::Ones();
+  const Eigen::Vector3d input_ub = -input_lb;
 
-  input_lb = -G_SI * Eigen::Matrix<double, 3, 1>::Ones();
-  input_ub = -input_lb;
+  controller.set_state_bounds(state_lb, state_ub);
+  controller.set_input_bounds(input_lb, input_ub);
+  controller.construct();
 
-  controller_.set_state_bounds(state_lb, state_ub);
+  const std::vector<Eigen::Matrix<double, kNx, 1>> initial_states = {
+      (Eigen::Matrix<double, kNx, 1>() << -1.0, -1.0, 1.0, 0.0, 0.0, 0.0).finished(),
+      (Eigen::Matrix<double, kNx, 1>() << 0.5, 0.9, 0.4, 0.3, -0.2, 0.5).finished(),
+      (Eigen::Matrix<double, kNx, 1>() << 0.0, 0.0, 2.5, 0.0, 0.0, 0.0).finished(),
+  };
 
-  // construct the mpc
-  controller_.construct();
+  const Eigen::Matrix<double, kNx, 1> goal_state =
+      (Eigen::Matrix<double, kNx, 1>() << 0.0, 0.0, 1.0, 0.0, 0.0, 0.0).finished();
 
-  nlc::MatrixXd K, uOpt;
-  uOpt.resize(nu, 1);
-  K.resize(nu, nx);
-  K << 30.6287 * Eigen::Matrix3d::Identity(), 12.4527 * Eigen::Matrix3d::Identity();
+  for (std::size_t trial = 0; trial < initial_states.size(); ++trial) {
+    Eigen::Matrix<double, kNx, 1> state = initial_states[trial];
+    dynamics.clear_log();
+    dynamics.init(state, true, 0.0);
 
-  Eigen::Matrix<double, 6, 10> x0s;
-  x0s.col(0) << -1, -1, -1, 0, 0, 0;
-  x0s.col(1) << -0.012834, 0.94555, 0.414966, 0.542715, 0.05349, 0.539828;
-  for (int i = 0; i < 7; i++) {
-    x0s.col(i + 2) = Eigen::Matrix<double, 6, 1>::Random();
-    x0s(2, i + 2) = std::abs(x0s(2, i + 2));
-  }
-  x0s.col(9) << 0, 0, -1, 0, 0, 0;
+    double total_solve_sec = 0.0;
+    double max_solve_sec = 0.0;
+    int steps_executed = 0;
 
-  for (int k = 0; k < 10; k++) {
-    //
-    // initialize simulation
-    //
-    Eigen::Matrix<double, 6, 1> goal_state{}, state{};
+    for (int step = 0; step < kMaxSteps; ++step) {
+      const auto start = nlc::utils::get_current_time();
+      const auto z_opt = controller.run(state, goal_state);
+      const auto end = nlc::utils::get_current_time();
 
-    state = x0s.col(k);
-    goal_state << 0., 0.0, 0, 0.0, 0.0, 0.0;
-
-    std::cout << "x0: " << state.transpose() << std::endl;
-    std::cout << "xgoal: " << goal_state.transpose() << std::endl;
-
-    dynamics_.clear_log_vars();
-    dynamics_.init(state, true, 0);
-
-    double avg_time_elapsed = 0;
-    double max_time_elapsed = -INFY;
-    for (int j = 0; j < MAX_ITER_STEPS; ++j) {
-      /// LQR (for sanity check)
-      auto uPD = -K * (state - goal_state);
-
-      /// running mpc controller
-      auto start = nlc::utils::get_current_time();
-      auto zOpt = controller_.run(state, goal_state);
-      if (zOpt.has_value()) {
-        uOpt = zOpt.value().block(0, 0, nu, 1);
-      } else {
-        break;
+      if (!z_opt.has_value()) {
+        nlc::Logger::error("MPC solver failed at step " + std::to_string(step));
+        return 1;
       }
-      auto end = nlc::utils::get_current_time();
-      auto time_elapsed = (double(end - start) * 1e-6);
-      avg_time_elapsed += time_elapsed;
-      max_time_elapsed = std::max(time_elapsed, max_time_elapsed);
 
-      uOpt += GRAVITY_VECTOR;
-      dynamics_.step(uOpt, true, time_elapsed);
-      state = dynamics_.state();
+      const double elapsed_sec = static_cast<double>(end - start) * 1.0e-6;
+      total_solve_sec += elapsed_sec;
+      max_solve_sec = std::max(max_solve_sec, elapsed_sec);
+
+      const Eigen::Vector3d force_cmd =
+          dynamics.mass() * (Eigen::Vector3d(z_opt->topRows(kNu)) + nlc::constants::kGravityVector);
+      dynamics.step(force_cmd, true, elapsed_sec);
+      state = dynamics.state();
+      ++steps_executed;
     }
-    avg_time_elapsed = avg_time_elapsed / MAX_ITER_STEPS;
-    nlc::Logger::WARN("Average time elapsed: " + std::to_string(avg_time_elapsed) +
-                      " max time elapsed: " + std::to_string(max_time_elapsed));
-    dynamics_.plot();
-    controller_.reset();
+
+    const double avg_solve_us = (total_solve_sec / static_cast<double>(steps_executed)) * 1.0e6;
+    const double max_solve_us = max_solve_sec * 1.0e6;
+    const double final_err = (state - goal_state).norm();
+
+    std::cout << std::fixed << std::setprecision(4) << "Trial " << trial
+              << " | final_err=" << final_err << " | avg_solve_us=" << avg_solve_us
+              << " | max_solve_us=" << max_solve_us << '\n';
+
+    if (trial == 0 && !csv_path.empty()) {
+      if (dynamics.export_csv(csv_path)) {
+        nlc::Logger::info("Exported trial 0 trajectory to " + csv_path);
+      } else {
+        nlc::Logger::warn("Failed to export CSV to " + csv_path);
+      }
+    }
+
+    controller.reset();
   }
+
+  return 0;
 }
 
+}  // namespace
+
 int main(int argc, char* argv[]) {
-  int N{5};
+  try {
+    int horizon = 10;
+    std::string csv_path;
 
-  if (argc >= 3 && std::string("N") == argv[1]) {
-    N = std::stoi(argv[2]);
+    for (int i = 1; i < argc; ++i) {
+      const std::string arg = argv[i];
+      if ((arg == "--horizon" || arg == "-N" || arg == "N") && i + 1 < argc) {
+        horizon = std::stoi(argv[++i]);
+      } else if (arg == "--csv" && i + 1 < argc) {
+        csv_path = argv[++i];
+      }
+    }
+
+    return run_simulation(horizon, csv_path);
+  } catch (const std::exception& e) {
+    nlc::Logger::error(e.what());
+    return 1;
   }
-
-  std::cout << "N: " << N << std::endl;
-  run_simulation(N);
 }

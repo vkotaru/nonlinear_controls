@@ -1,47 +1,92 @@
-#ifndef NLC_MANIFOLDS_H
-#define NLC_MANIFOLDS_H
+#ifndef NONLINEAR_CONTROLS_DATA_TYPES_MANIFOLDS_HPP_
+#define NONLINEAR_CONTROLS_DATA_TYPES_MANIFOLDS_HPP_
 
-#include <eigen3/Eigen/Dense>
-#include <eigen3/unsupported/Eigen/MatrixFunctions>
-#include <iostream>
+#include <Eigen/Dense>
 
-namespace nonlinear_controls {
-namespace manifolds {
+#include <cmath>
 
-template <typename T, size_t _Dim>
-class SpecialOrthogonal : public Eigen::Matrix<T, _Dim, _Dim> {
+namespace nonlinear_controls::manifolds {
+
+/**
+ * @brief Base class representing elements of the special orthogonal group \f$SO(n)\f$.
+ * @tparam T Scalar floating-point type.
+ * @tparam Dim Matrix dimension \f$n > 0\f$.
+ */
+template <typename T, int Dim>
+class SpecialOrthogonal : public Eigen::Matrix<T, Dim, Dim> {
+  static_assert(Dim > 0, "SpecialOrthogonal dimension must be positive");
+
 public:
-  SpecialOrthogonal(void) : Eigen::Matrix<T, _Dim, _Dim>() {}
+  using Base = Eigen::Matrix<T, Dim, Dim>;
 
+  /// @brief Construct an identity element in \f$SO(\text{Dim})\f$.
+  SpecialOrthogonal() : Base(Base::Identity()) {}
+
+  /// @brief Construct from an Eigen matrix expression.
   template <typename OtherDerived>
-  SpecialOrthogonal(const Eigen::MatrixBase<OtherDerived>& other)
-      : Eigen::Matrix<T, _Dim, _Dim>(other) {}
+  explicit SpecialOrthogonal(const Eigen::MatrixBase<OtherDerived>& other) : Base(other) {}
 
+  /// @brief Assign from an Eigen matrix expression.
   template <typename OtherDerived>
   SpecialOrthogonal& operator=(const Eigen::MatrixBase<OtherDerived>& other) {
-    this->Eigen::Matrix<T, _Dim, _Dim>::operator=(other);
+    Base::operator=(other);
     return *this;
   }
-  SpecialOrthogonal inverse() { return this->transpose(); }
+
+  /// @brief Return the group inverse \f$R^{-1} = R^T\f$.
+  [[nodiscard]] SpecialOrthogonal inverse() const { return SpecialOrthogonal(this->transpose()); }
+
+  /**
+   * @brief Check orthogonality (\f$R^T R = I\f$) and orientation (\f$\det(R) = +1\f$).
+   * @param tol Tolerance for matrix norm and determinant checks.
+   * @return True if the matrix lies on \f$SO(\text{Dim})\f$ within @p tol.
+   */
+  [[nodiscard]] bool is_valid(T tol = static_cast<T>(1.0e-6)) const {
+    const T ortho_err = (this->transpose() * (*this) - Base::Identity()).norm();
+    const T det_err = std::abs(this->determinant() - static_cast<T>(1));
+    return ortho_err < tol && det_err < tol;
+  }
 };
 
-template <typename T, size_t _Dim>
-class Sn : public Eigen::Matrix<T, _Dim, 1> {
+/**
+ * @brief Base class representing unit vectors on an embedded sphere \f$S^{n-1} \subset
+ * \mathbb{R}^n\f$.
+ * @tparam T Scalar floating-point type.
+ * @tparam Dim Ambient Euclidean space dimension \f$n > 0\f$.
+ */
+template <typename T, int Dim>
+class Sn : public Eigen::Matrix<T, Dim, 1> {
+  static_assert(Dim > 0, "Sn dimension must be positive");
+
 public:
-  Sn(void) : Eigen::Matrix<T, _Dim, 1>() {}
+  using Base = Eigen::Matrix<T, Dim, 1>;
 
+  /// @brief Construct the canonical north-pole unit vector \f$[0, \dots, 0, 1]^T\f$.
+  Sn() : Base(Base::Unit(Dim - 1)) {}
+
+  /// @brief Construct from an Eigen vector expression.
   template <typename OtherDerived>
-  Sn(const Eigen::MatrixBase<OtherDerived>& other) : Eigen::Matrix<T, _Dim, 1>(other) {}
+  explicit Sn(const Eigen::MatrixBase<OtherDerived>& other) : Base(other) {}
 
+  /// @brief Assign from an Eigen vector expression.
   template <typename OtherDerived>
   Sn& operator=(const Eigen::MatrixBase<OtherDerived>& other) {
-    this->Eigen::Matrix<T, _Dim, 1>::operator=(other);
+    Base::operator=(other);
     return *this;
   }
 
   Sn inverse() = delete;
+
+  /**
+   * @brief Check whether the vector has unit Euclidean norm.
+   * @param tol Tolerance on \f$|\|q\| - 1|\f$.
+   * @return True if unit norm within @p tol.
+   */
+  [[nodiscard]] bool is_valid(T tol = static_cast<T>(1.0e-6)) const {
+    return std::abs(this->norm() - static_cast<T>(1)) < tol;
+  }
 };
 
-}  // namespace manifolds
-}  // namespace nonlinear_controls
-#endif  // NLC_MANIFOLDS_H
+}  // namespace nonlinear_controls::manifolds
+
+#endif  // NONLINEAR_CONTROLS_DATA_TYPES_MANIFOLDS_HPP_

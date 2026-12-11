@@ -1,81 +1,121 @@
-#ifndef NONLINEAR_CONTROLS_COMMON_LOG_HPP
-#define NONLINEAR_CONTROLS_COMMON_LOG_HPP
+#ifndef NONLINEAR_CONTROLS_COMMON_LOG_HPP_
+#define NONLINEAR_CONTROLS_COMMON_LOG_HPP_
 
+#include <atomic>
+#include <cstdint>
 #include <iostream>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <utility>
 
 #include "common/utils.hpp"
 
 namespace nonlinear_controls {
 
-static const struct TerminalColors {
-  std::string GREEN = "\033[01;32m";
-  std::string NC = "\033[0m";  // No Color
-  std::string BLACK = "\033[01;30m";
-  std::string RED = "\033[01;31m";
-  std::string YELLOW = "\033[01;33m";
-  std::string BLUE = "\033[01;34m";
-  std::string MAGENTA = "\033[01;35m";
-  std::string CYAN = "\033[01;36m";
-  std::string WHITE = "\033[0;37m";
-  std::string Reset = "\033[0m";
-} tColors;
+/// @brief Logging severity threshold levels.
+enum class LogLevel : std::uint8_t {
+  kDebug = 0,
+  kInfo = 1,
+  kStatus = 2,
+  kSuccess = 3,
+  kWarn = 4,
+  kError = 5,
+  kOff = 6,
+};
 
-template <typename T>
-std::string Cat(T arg) {
-  /* http://www.cplusplus.com/forum/beginner/235373/ */
-  std::stringstream ss;
-  ss << arg;
-  return ss.str();
+namespace detail {
+
+inline constexpr std::string_view kColorReset = "\033[0m";
+inline constexpr std::string_view kColorGreen = "\033[01;32m";
+inline constexpr std::string_view kColorRed = "\033[01;31m";
+inline constexpr std::string_view kColorYellow = "\033[01;33m";
+inline constexpr std::string_view kColorCyan = "\033[01;36m";
+inline constexpr std::string_view kColorWhite = "\033[0;37m";
+inline constexpr std::string_view kColorMagenta = "\033[01;35m";
+
+inline std::atomic<LogLevel>& log_level_storage() {
+  static std::atomic<LogLevel> level{LogLevel::kInfo};
+  return level;
 }
 
-template <typename T, typename... Args>
-std::string Cat(T current, Args... args) {
-  std::string result;
-  result += Cat(current);
-  result += Cat((args)...);
-  return result;
+}  // namespace detail
+
+/**
+ * @brief Concatenate arbitrary streamable arguments into a std::string.
+ * @tparam Args Streamable argument types.
+ * @param args Values to concatenate.
+ * @return Concatenated string.
+ */
+template <typename... Args>
+std::string cat(Args&&... args) {
+  std::ostringstream oss;
+  (oss << ... << std::forward<Args>(args));
+  return oss.str();
 }
 
+/**
+ * @brief Lightweight thread-safe static logger with severity filtering.
+ */
 class Logger {
 public:
-  Logger() = default;
+  Logger() = delete;
 
-  ~Logger() = default;
+  /// @brief Set the global minimum log level.
+  static void set_level(LogLevel level) {
+    detail::log_level_storage().store(level, std::memory_order_relaxed);
+  }
 
+  /// @brief Get the current global minimum log level.
+  static LogLevel level() { return detail::log_level_storage().load(std::memory_order_relaxed); }
+
+  /// @brief Format elapsed time since startup in seconds.
   static std::string get_curr_time_as_string() {
-    return std::to_string(static_cast<double>(utils::get_current_time()) * 1.0e-6) + "s";
+    const double seconds = static_cast<double>(utils::get_current_time()) * 1.0e-6;
+    return std::to_string(seconds) + "s";
   }
 
-  static void WARN(const std::string& msg) {
-    std::string s;
-    s += std::string("[WARN] [") + get_curr_time_as_string() + std::string("]: ") + msg;
-    std::cout << tColors.YELLOW << s << tColors.NC << std::endl;
+  /// @brief Log a debug message (stdout).
+  static void debug(const std::string& msg) {
+    log_to(std::cout, LogLevel::kDebug, detail::kColorMagenta, "DEBUG", msg);
   }
 
-  static void ERROR(const std::string& msg) {
-    std::string s;
-    s += std::string("[ERROR] [") + get_curr_time_as_string() + std::string("]: ") + msg;
-    std::cout << tColors.RED + s + tColors.NC << std::endl;
-  }
-  static void SUCCESS(const std::string& msg) {
-    std::string s;
-    s += std::string("[SUCCESS] [") + get_curr_time_as_string() + std::string("]: ") + msg;
-    std::cout << tColors.GREEN + s + tColors.NC << std::endl;
+  /// @brief Log an informational message (stdout).
+  static void info(const std::string& msg) {
+    log_to(std::cout, LogLevel::kInfo, detail::kColorWhite, "INFO", msg);
   }
 
-  static void STATUS(const std::string& msg) {
-    std::string s;
-    s += std::string("[STATUS] [") + get_curr_time_as_string() + std::string("]: ") + msg;
-    std::cout << tColors.CYAN + s + tColors.NC << std::endl;
+  /// @brief Log a status message (stdout).
+  static void status(const std::string& msg) {
+    log_to(std::cout, LogLevel::kStatus, detail::kColorCyan, "STATUS", msg);
   }
 
-  static void INFO(const std::string& msg) {
-    std::string s;
-    s += std::string("[INFO] [") + get_curr_time_as_string() + std::string("]: ") + msg;
-    std::cout << tColors.WHITE + s + tColors.NC << std::endl;
+  /// @brief Log a success message (stdout).
+  static void success(const std::string& msg) {
+    log_to(std::cout, LogLevel::kSuccess, detail::kColorGreen, "SUCCESS", msg);
+  }
+
+  /// @brief Log a warning message (stdout).
+  static void warn(const std::string& msg) {
+    log_to(std::cout, LogLevel::kWarn, detail::kColorYellow, "WARN", msg);
+  }
+
+  /// @brief Log an error message (stderr).
+  static void error(const std::string& msg) {
+    log_to(std::cerr, LogLevel::kError, detail::kColorRed, "ERROR", msg);
+  }
+
+private:
+  static void log_to(std::ostream& os, LogLevel msg_level, std::string_view color,
+                     std::string_view tag, const std::string& msg) {
+    if (static_cast<int>(msg_level) < static_cast<int>(level())) {
+      return;
+    }
+    os << color << '[' << tag << "] [" << get_curr_time_as_string() << "]: " << msg
+       << detail::kColorReset << '\n';
   }
 };
 
 }  // namespace nonlinear_controls
 
-#endif  // NONLINEAR_CONTROLS_COMMON_LOG_HPP
+#endif  // NONLINEAR_CONTROLS_COMMON_LOG_HPP_

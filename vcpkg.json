@@ -9,13 +9,11 @@
     "eigen3"
   ],
   "features": {
-    "osqp": {
-      "description": "Enable OSQP solver support via OsqpEigen",
-      "dependencies": ["osqp-eigen"]
-    },
     "tests": {
       "description": "Build unit tests",
-      "dependencies": ["gtest"]
+      "dependencies": [
+        "gtest"
+      ]
     }
   }
 }

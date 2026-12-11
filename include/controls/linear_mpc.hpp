@@ -1,285 +1,382 @@
-#ifndef NONLINEAR_CONTROLS_CONTROLS_LINEAR_MPC_HPP
-#define NONLINEAR_CONTROLS_CONTROLS_LINEAR_MPC_HPP
+#ifndef NONLINEAR_CONTROLS_CONTROLS_LINEAR_MPC_HPP_
+#define NONLINEAR_CONTROLS_CONTROLS_LINEAR_MPC_HPP_
 
-#include <deque>
+#include <Eigen/Dense>
+
 #include <optional>
 #include <stdexcept>
-#include <vector>
 
 #include "common/constants.h"
 #include "common/qpoases_eigen.hpp"
 
 namespace nonlinear_controls {
-//////////////////////////////////////////
-/// Eigen Dynamic Matrices and Vectors
-//////////////////////////////////////////
-using MatrixXd = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic>;
-using VectorXd = Eigen::Matrix<double, Eigen::Dynamic, 1>;
 
-#define INFY 1.e6
-//////////////////////////////////////////
-/// Linear Time Invariant Dynamics MPC
-//////////////////////////////////////////
+using MatrixXd = Eigen::MatrixXd;
+using VectorXd = Eigen::VectorXd;
+
+/**
+ * @brief Base class for discrete-time linear Model Predictive Control (MPC).
+ *
+ * Manages state/input dimensions, dynamics matrices \f$(A, B)\f$, stage/terminal costs
+ * \f$(Q, P, R)\f$, and box bounds on state and control inputs.
+ */
 class LinearMPCBase {
 public:
+  /// @brief Container for elementwise lower/upper box bounds.
   struct Bounds {
-    explicit Bounds(const long N) {
-      lb.resize(N);
-      ub.resize(N);
-
-      lb.setOnes();
-      ub.setOnes();
-
-      lb = -INFY * lb;
-      ub = INFY * ub;
+    explicit Bounds(long dim) {
+      if (dim <= 0) {
+        throw std::invalid_argument("LinearMPCBase::Bounds: dimension must be positive");
+      }
+      lb = VectorXd::Constant(dim, -constants::kInfinity);
+      ub = VectorXd::Constant(dim, constants::kInfinity);
     }
+
     VectorXd lb;
     VectorXd ub;
   };
 
-protected:
-  long N, nx, nu;
-  long n_vars{}, n_cons{};
+  /**
+   * @brief Construct MPC base with horizon and system dimensions.
+   * @param horizon Prediction horizon \f$N > 0\f$.
+   * @param nx State dimension \f$n_x > 0\f$.
+   * @param nu Input dimension \f$n_u > 0\f$.
+   * @throws std::invalid_argument if any dimension is non-positive.
+   */
+  LinearMPCBase(long horizon, long nx, long nu)
+      : horizon_(validate_positive(horizon, "horizon")),
+        nx_(validate_positive(nx, "nx")),
+        nu_(validate_positive(nu, "nu")),
+        q_(MatrixXd::Identity(nx_, nx_)),
+        p_(MatrixXd::Identity(nx_, nx_)),
+        r_(MatrixXd::Identity(nu_, nu_)),
+        a_(MatrixXd::Identity(nx_, nx_)),
+        b_(MatrixXd::Zero(nx_, nu_)),
+        state_bounds_(nx_),
+        input_bounds_(nu_),
+        x0_(VectorXd::Zero(nx_)),
+        x_ref_(VectorXd::Zero(nx_)) {}
 
-  bool qp_initialized{false};
-  bool solver_initialized{false};
-  double cpu_time_limit{0};
-  long max_iter{0};
+  LinearMPCBase(const LinearMPCBase&) = default;
+  LinearMPCBase(LinearMPCBase&&) noexcept = default;
+  LinearMPCBase& operator=(const LinearMPCBase&) = default;
+  LinearMPCBase& operator=(LinearMPCBase&&) noexcept = default;
+  virtual ~LinearMPCBase() = default;
 
-  /// stage state cost
-  MatrixXd Q;
-  /// terminal state cost
-  MatrixXd P;
-  /// stage input cost
-  MatrixXd R;
-  /// stage delta input cost
-  MatrixXd R2;
-  /// dynamics state matrix
-  MatrixXd A;
-  /// dynamics input mapping
-  MatrixXd B;
-
-  Bounds state_bnds_;
-  Bounds input_bnds_;
-
-  bool verbose = false;
-
-  /// input state
-  VectorXd x0;
-  VectorXd xref;
-
-public:
-  LinearMPCBase(const long& N, const long& nx, const long& nu)
-      : N(N), nx(nx), nu(nu), state_bnds_(nx), input_bnds_(nu) {
-    /// Sizing all Eigen Dynamic Matrices
-    A.resize(nx, nx);
-    B.resize(nx, nu);
-    x0.resize(nx);
-    xref.resize(nx);
-
-    Q.resize(nx, nx);
-    Q.setIdentity();
-    R.resize(nu, nu);
-    R.setIdentity();
-    P.resize(nx, nx);
-    P.setIdentity();
-  }
-  ~LinearMPCBase() = default;
-
-  // setters
+  /**
+   * @brief Set MPC quadratic cost matrices.
+   * @param q Stage state cost (\f$n_x \times n_x\f$).
+   * @param p Terminal state cost (\f$n_x \times n_x\f$).
+   * @param r Stage input cost (\f$n_u \times n_u\f$).
+   * @throws std::invalid_argument on dimension mismatch.
+   */
   virtual void set_gains(const MatrixXd& q, const MatrixXd& p, const MatrixXd& r) {
-    assert(q.rows() == nx && q.cols() == nx);
-    assert(p.rows() == nx && p.cols() == nx);
-    assert(r.rows() == nu && r.cols() == nu);
-    this->Q = q;
-    this->P = p;
-    this->R = r;
-  }
-  virtual void set_input_bounds(const VectorXd& lb, const VectorXd& ub) {
-    assert(lb.rows() == nu && lb.cols() == 1);
-    assert(ub.rows() == nu && ub.cols() == 1);
-    /// set only once
-    input_bnds_.lb = lb;
-    input_bnds_.ub = ub;
-  }
-  virtual void set_state_bounds(const VectorXd& lb, const VectorXd& ub) {
-    assert(lb.rows() == nx && lb.cols() == 1);
-    assert(ub.rows() == nx && ub.cols() == 1);
-    /// set only once
-    state_bnds_.lb = lb;
-    state_bnds_.ub = ub;
-  }
-  virtual void init_dynamics(const MatrixXd& a, const MatrixXd& b) { update_dynamics(a, b); }
-  virtual void update_dynamics(const MatrixXd& a, const MatrixXd& b) {
-    this->A = a;
-    this->B = b;
+    if (q.rows() != nx_ || q.cols() != nx_) {
+      throw std::invalid_argument("LinearMPCBase::set_gains: Q dimension mismatch");
+    }
+    if (p.rows() != nx_ || p.cols() != nx_) {
+      throw std::invalid_argument("LinearMPCBase::set_gains: P dimension mismatch");
+    }
+    if (r.rows() != nu_ || r.cols() != nu_) {
+      throw std::invalid_argument("LinearMPCBase::set_gains: R dimension mismatch");
+    }
+    q_ = q;
+    p_ = p;
+    r_ = r;
   }
 
-  // main functions
+  /**
+   * @brief Set box constraints on control inputs (\f$\text{lb} \le u \le \text{ub}\f$).
+   * @throws std::invalid_argument on dimension mismatch or if any \f$\text{lb}_i > \text{ub}_i\f$.
+   */
+  virtual void set_input_bounds(const VectorXd& lb, const VectorXd& ub) {
+    if (lb.size() != nu_ || ub.size() != nu_) {
+      throw std::invalid_argument("LinearMPCBase::set_input_bounds: dimension mismatch");
+    }
+    if ((lb.array() > ub.array()).any()) {
+      throw std::invalid_argument("LinearMPCBase::set_input_bounds: lb must not exceed ub");
+    }
+    input_bounds_.lb = lb;
+    input_bounds_.ub = ub;
+  }
+
+  /**
+   * @brief Set box constraints on states (\f$\text{lb} \le x \le \text{ub}\f$).
+   * @throws std::invalid_argument on dimension mismatch or if any \f$\text{lb}_i > \text{ub}_i\f$.
+   */
+  virtual void set_state_bounds(const VectorXd& lb, const VectorXd& ub) {
+    if (lb.size() != nx_ || ub.size() != nx_) {
+      throw std::invalid_argument("LinearMPCBase::set_state_bounds: dimension mismatch");
+    }
+    if ((lb.array() > ub.array()).any()) {
+      throw std::invalid_argument("LinearMPCBase::set_state_bounds: lb must not exceed ub");
+    }
+    state_bounds_.lb = lb;
+    state_bounds_.ub = ub;
+  }
+
+  /// @brief Initialize discrete-time dynamics matrices \f$x_{k+1} = A x_k + B u_k\f$.
+  virtual void init_dynamics(const MatrixXd& a, const MatrixXd& b) { update_dynamics(a, b); }
+
+  /**
+   * @brief Update discrete-time dynamics matrices \f$x_{k+1} = A x_k + B u_k\f$.
+   * @throws std::invalid_argument on dimension mismatch.
+   */
+  virtual void update_dynamics(const MatrixXd& a, const MatrixXd& b) {
+    if (a.rows() != nx_ || a.cols() != nx_) {
+      throw std::invalid_argument("LinearMPCBase::update_dynamics: A dimension mismatch");
+    }
+    if (b.rows() != nx_ || b.cols() != nu_) {
+      throw std::invalid_argument("LinearMPCBase::update_dynamics: B dimension mismatch");
+    }
+    a_ = a;
+    b_ = b;
+  }
+
+  /// @brief Assemble condensed QP matrices from current dynamics, gains, and bounds.
   virtual void construct() { throw std::logic_error("LinearMPCBase::construct not implemented"); }
-  virtual void init(const VectorXd& _x0) {
+
+  /// @brief Optional initialization from initial state @p x0.
+  virtual void init(const VectorXd& x0) {
+    (void)x0;
     throw std::logic_error("LinearMPCBase::init not implemented");
   }
 
-  virtual std::optional<MatrixXd> run(const VectorXd& _x0) {
+  /// @brief Solve MPC regulating state @p x0 to zero.
+  virtual std::optional<MatrixXd> run(const VectorXd& x0) {
+    (void)x0;
     throw std::logic_error("LinearMPCBase::run not implemented");
   }
-  virtual std::optional<MatrixXd> run(const VectorXd& _x0, const VectorXd& xd_) {
+
+  /// @brief Solve MPC tracking reference state @p x_ref from current state @p x0.
+  virtual std::optional<MatrixXd> run(const VectorXd& x0, const VectorXd& x_ref) {
+    (void)x0;
+    (void)x_ref;
     throw std::logic_error("LinearMPCBase::run not implemented");
   }
-  virtual std::optional<MatrixXd> run(const VectorXd& _x0, const MatrixXd& a, const MatrixXd& b) {
-    throw std::logic_error("LinearMPCBase::updateCArrays not implemented");
+
+  /// @brief Update dynamics \f$(A, B)\f$ and solve MPC regulating state @p x0 to zero.
+  virtual std::optional<MatrixXd> run(const VectorXd& x0, const MatrixXd& a, const MatrixXd& b) {
+    (void)x0;
+    (void)a;
+    (void)b;
+    throw std::logic_error("LinearMPCBase::run not implemented");
   }
 
-  virtual void updateCArrays(const VectorXd& _x0) {
-    throw std::logic_error("LinearMPCBase::updateCArrays not implemented");
+  /// @brief Update state-dependent QP vectors for initial error state @p x0.
+  virtual void update_qp_arrays(const VectorXd& x0) {
+    (void)x0;
+    throw std::logic_error("LinearMPCBase::update_qp_arrays not implemented");
   }
-  virtual void print() { throw std::logic_error("LinearMPCBase::print not implemented"); }
 
-  // setters
-  void set_max_iter(const int max_iter) { this->max_iter = max_iter; }
-  void set_cpu_time_limit(const qpOASES::real_t t) { cpu_time_limit = t; }
-  virtual Eigen::MatrixXd X() { throw std::logic_error("LinearMPCBase::print not implemented"); }
+  /// @brief Print QP problem setup.
+  virtual void print() const { throw std::logic_error("LinearMPCBase::print not implemented"); }
+
+  /// @brief Compute predicted state trajectory \f$[x_1, \dots, x_N]\f$ from last solve.
+  [[nodiscard]] virtual Eigen::MatrixXd state_trajectory() const {
+    throw std::logic_error("LinearMPCBase::state_trajectory not implemented");
+  }
+
+  /// @brief Reset internal QP solver state.
   virtual void reset() { throw std::logic_error("LinearMPCBase::reset not implemented"); }
-  bool valid_state(const VectorXd& _x0) const {
-    return (state_bnds_.lb - _x0).maxCoeff() < 0 && (_x0 - state_bnds_.ub).maxCoeff() < 0;
+
+  /// @brief Set maximum QP working-set recalculation iterations (must be > 0).
+  void set_max_iter(int max_iter) {
+    if (max_iter <= 0) {
+      throw std::invalid_argument("LinearMPCBase::set_max_iter: max_iter must be positive");
+    }
+    max_iter_ = max_iter;
   }
-  bool valid_input(const VectorXd& _u0) const {
-    return (input_bnds_.lb - _u0).maxCoeff() < 0 && (_u0 - input_bnds_.ub).maxCoeff() < 0;
+
+  /// @brief Set QP solver CPU time limit in seconds (0 disables time limit).
+  void set_cpu_time_limit(double seconds) {
+    if (seconds < 0.0) {
+      throw std::invalid_argument(
+          "LinearMPCBase::set_cpu_time_limit: seconds must be non-negative");
+    }
+    cpu_time_limit_ = seconds;
   }
+
+  /// @brief Enable or disable verbose solver logging.
+  void set_verbose(bool verbose) { verbose_ = verbose; }
+
+  /// @brief Get prediction horizon \f$N\f$.
+  [[nodiscard]] long horizon() const { return horizon_; }
+  /// @brief Get state dimension \f$n_x\f$.
+  [[nodiscard]] long state_dim() const { return nx_; }
+  /// @brief Get input dimension \f$n_u\f$.
+  [[nodiscard]] long input_dim() const { return nu_; }
+
+  /**
+   * @brief Check whether @p x lies within configured state bounds (inclusive, within @p tol).
+   */
+  [[nodiscard]] bool valid_state(const VectorXd& x, double tol = 0.0) const {
+    if (x.size() != nx_) {
+      return false;
+    }
+    return (x.array() >= state_bounds_.lb.array() - tol).all() &&
+           (x.array() <= state_bounds_.ub.array() + tol).all();
+  }
+
+  /**
+   * @brief Check whether @p u lies within configured input bounds (inclusive, within @p tol).
+   */
+  [[nodiscard]] bool valid_input(const VectorXd& u, double tol = 0.0) const {
+    if (u.size() != nu_) {
+      return false;
+    }
+    return (u.array() >= input_bounds_.lb.array() - tol).all() &&
+           (u.array() <= input_bounds_.ub.array() + tol).all();
+  }
+
+protected:
+  static long validate_positive(long value, const char* name) {
+    if (value <= 0) {
+      throw std::invalid_argument(std::string("LinearMPCBase: ") + name + " must be positive");
+    }
+    return value;
+  }
+
+  long horizon_;
+  long nx_;
+  long nu_;
+  long n_vars_{0};
+  long n_cons_{0};
+
+  bool qp_initialized_{false};
+  bool solver_initialized_{false};
+  double cpu_time_limit_{0.0};
+  int max_iter_{10000};
+
+  MatrixXd q_;
+  MatrixXd p_;
+  MatrixXd r_;
+  MatrixXd a_;
+  MatrixXd b_;
+
+  Bounds state_bounds_;
+  Bounds input_bounds_;
+
+  bool verbose_{false};
+
+  VectorXd x0_;
+  VectorXd x_ref_;
 };
 
+/**
+ * @brief Dense condensed linear MPC formulation using state substitution.
+ *
+ * Eliminates state variables via \f$X = S_x x_0 + S_u U\f$, yielding quadratic cost
+ * \f$J(U) = U^T H U + 2 x_0^T F U + \text{const}\f$ with \f$H = S_u^T \bar{Q} S_u + \bar{R}\f$
+ * and \f$F = S_x^T \bar{Q} S_u\f$.
+ */
 class LinearMPC : public LinearMPCBase {
-protected:
-  // Using the UC Berkeley, ME231A MPC with substitution notation
-  MatrixXd Sx, Su, Qbar, Rbar, H, F;
-  VectorXd Xlb, Xub, Ulb, Uub;
-  VectorXd Uarray;
-
 public:
-  // MPC with state substitution in the dynamics
-  // only N inputs are the optimization variables
-  LinearMPC(const long& N, const long& nx, const long& nu) : LinearMPCBase(N, nx, nu) {
-    n_vars = N * nu;
-    n_cons = (N + 1) * nx;
+  LinearMPC(long horizon, long nx, long nu) : LinearMPCBase(horizon, nx, nu) {
+    n_vars_ = horizon_ * nu_;
+    n_cons_ = (horizon_ + 1) * nx_;
 
-    Sx.resize(nx * (N + 1), nx);
-    Sx.setZero();
-    Su.resize(nx * (N + 1), N * nu);
-    Su.setZero();
+    sx_ = MatrixXd::Zero(nx_ * (horizon_ + 1), nx_);
+    su_ = MatrixXd::Zero(nx_ * (horizon_ + 1), n_vars_);
 
-    Qbar.resize(nx * (N + 1), nx * (N + 1));
-    Qbar.setIdentity();
+    q_bar_ = MatrixXd::Zero(nx_ * (horizon_ + 1), nx_ * (horizon_ + 1));
+    r_bar_ = MatrixXd::Zero(n_vars_, n_vars_);
+    refresh_block_costs();
 
-    Rbar.resize(nu * N, nu * N);
-    Rbar.setIdentity();
+    h_ = MatrixXd::Identity(n_vars_, n_vars_);
+    f_ = MatrixXd::Zero(nx_, n_vars_);
 
-    H.resize(n_vars, n_vars);
-    H.setIdentity();
-    F.resize(nx, n_vars);
-    F.setZero();
-
-    for (int i = 0; i < N; ++i) {
-      this->Qbar.block(nx * i, nx * i, nx, nx) = Q;
-      this->Rbar.block(nu * i, nu * i, nu, nu) = R;
-    }
-    this->Qbar.block(nx * N, nx * N, nx, nx) = P;
-
-    Ulb.resize(nu * N);
-    Ulb.setOnes();
-    Ulb = -INFY * Ulb;
-    Uub.resize(nu * N);
-    Uub.setOnes();
-    Uub = INFY * Uub;
-    Xlb.resize(nx * (N + 1));
-    Xlb.setOnes();
-    Xlb = -INFY * Xlb;
-    Xub.resize(nx * (N + 1));
-    Xub.setOnes();
-    Xub = INFY * Xub;
-
-    Uarray.resize(nu * N);
-    Uarray.setZero();
+    u_lb_ = VectorXd::Constant(n_vars_, -constants::kInfinity);
+    u_ub_ = VectorXd::Constant(n_vars_, constants::kInfinity);
+    x_lb_ = VectorXd::Constant(n_cons_, -constants::kInfinity);
+    x_ub_ = VectorXd::Constant(n_cons_, constants::kInfinity);
+    u_array_ = VectorXd::Zero(n_vars_);
   }
 
   void set_input_bounds(const VectorXd& lb, const VectorXd& ub) override {
     LinearMPCBase::set_input_bounds(lb, ub);
-    Ulb = lb.replicate(N, 1);
-    Uub = ub.replicate(N, 1);
+    u_lb_ = lb.replicate(horizon_, 1);
+    u_ub_ = ub.replicate(horizon_, 1);
   }
+
   void set_state_bounds(const VectorXd& lb, const VectorXd& ub) override {
     LinearMPCBase::set_state_bounds(lb, ub);
-    Xlb = lb.replicate(N + 1, 1);
-    Xub = ub.replicate(N + 1, 1);
+    x_lb_ = lb.replicate(horizon_ + 1, 1);
+    x_ub_ = ub.replicate(horizon_ + 1, 1);
   }
+
   void set_gains(const MatrixXd& q, const MatrixXd& p, const MatrixXd& r) override {
     LinearMPCBase::set_gains(q, p, r);
-    for (int i = 0; i < N; ++i) {
-      this->Qbar.block(nx * i, nx * i, nx, nx) = Q;
-      this->Rbar.block(nu * i, nu * i, nu, nu) = R;
-    }
-    this->Qbar.block(nx * N, nx * N, nx, nx) = P;
+    refresh_block_costs();
   }
 
+  /// @brief Build prediction matrices \f$(S_x, S_u)\f$ and condensed cost matrices \f$(H, F)\f$.
   void construct() override {
-    ////////////////////////////////////////
-    /// Note: remember to call this function
-    /// if dynamics, input bounds or
-    /// MPC gains are updated
-    ////////////////////////////////////////
-    Sx.block(0, 0, nx, nx).setIdentity();
-    Su.block(0, 0, nx, N * nu).setZero();
+    sx_.topRows(nx_).setIdentity();
+    su_.topRows(nx_).setZero();
 
-    for (int i = 0; i < N; ++i) {
-      Sx.block(nx * (i + 1), 0, nx, nx) = Sx.block(nx * i, 0, nx, nx) * A;
-      if (i == 0)
-        Su.block(nx * (i + 1), 0, nx, nu) = B;
-      else {
-        Su.block(nx * (i + 1), 0, nx, nu) = A * Su.block(nx * i, 0, nx, nu);
-        Su.block(nx * (i + 1), nu, nx, nu * (N - 1)) = Su.block(nx * i, 0, nx, nu * (N - 1));
+    for (long i = 0; i < horizon_; ++i) {
+      sx_.block(nx_ * (i + 1), 0, nx_, nx_) = a_ * sx_.block(nx_ * i, 0, nx_, nx_);
+      if (i == 0) {
+        su_.block(nx_ * (i + 1), 0, nx_, nu_) = b_;
+      } else {
+        su_.block(nx_ * (i + 1), 0, nx_, nu_) = a_ * su_.block(nx_ * i, 0, nx_, nu_);
+        su_.block(nx_ * (i + 1), nu_, nx_, nu_ * (horizon_ - 1)) =
+            su_.block(nx_ * i, 0, nx_, nu_ * (horizon_ - 1));
       }
     }
-    // Cost function
-    H = Su.transpose() * Qbar * Su + Rbar;
-    F = Sx.transpose() * Qbar * Su;
+
+    h_ = su_.transpose() * q_bar_ * su_ + r_bar_;
+    h_ = 0.5 * (h_ + h_.transpose());
+    f_ = sx_.transpose() * q_bar_ * su_;
+    qp_initialized_ = true;
   }
 
-  void print() override { LinearMPCBase::print(); }
+  void print() const override {}
 
-  Eigen::MatrixXd X() override {
-    // use this function only after the solve function is implemented
-    Eigen::MatrixXd x_traj;
-    x_traj.resize(nx, N);
-    x_traj.setZero();
-    Eigen::VectorXd x = x0;
-    for (int i = 0; i < N; ++i) {
-      x = A * x + B * Uarray.block(nu * i, 0, nu, 1);
+  /// @brief Compute predicted state trajectory \f$[x_1, \dots, x_N]\f$ from stored @ref x0_ and
+  /// @ref u_array_.
+  [[nodiscard]] Eigen::MatrixXd state_trajectory() const override {
+    Eigen::MatrixXd x_traj = Eigen::MatrixXd::Zero(nx_, horizon_);
+    Eigen::VectorXd x = x0_;
+    for (long i = 0; i < horizon_; ++i) {
+      x = a_ * x + b_ * u_array_.segment(nu_ * i, nu_);
       x_traj.col(i) = x;
     }
     return x_traj;
   }
+
+  /// @brief Access condensed cost matrix \f$H = S_u^T \bar{Q} S_u + \bar{R}\f$.
+  [[nodiscard]] const MatrixXd& hessian() const { return h_; }
+  /// @brief Access condensed cross-term \f$F = S_x^T \bar{Q} S_u\f$.
+  [[nodiscard]] const MatrixXd& gradient_map() const { return f_; }
+  /// @brief Access autonomous state prediction matrix \f$S_x\f$.
+  [[nodiscard]] const MatrixXd& state_prediction_matrix() const { return sx_; }
+  /// @brief Access input-to-state prediction matrix \f$S_u\f$.
+  [[nodiscard]] const MatrixXd& input_prediction_matrix() const { return su_; }
+
+protected:
+  void refresh_block_costs() {
+    for (long i = 0; i < horizon_; ++i) {
+      q_bar_.block(nx_ * i, nx_ * i, nx_, nx_) = q_;
+      r_bar_.block(nu_ * i, nu_ * i, nu_, nu_) = r_;
+    }
+    q_bar_.block(nx_ * horizon_, nx_ * horizon_, nx_, nx_) = p_;
+  }
+
+  MatrixXd sx_;
+  MatrixXd su_;
+  MatrixXd q_bar_;
+  MatrixXd r_bar_;
+  MatrixXd h_;
+  MatrixXd f_;
+  VectorXd x_lb_;
+  VectorXd x_ub_;
+  VectorXd u_lb_;
+  VectorXd u_ub_;
+  VectorXd u_array_;
 };
 
-//////////////////////////////////////////
-/// Linear Time Varying Dynamics MPC
-//////////////////////////////////////////
-// class LinearMPCt : public LinearMPC {
-// protected:
-//   std::deque<MatrixXd> Astorage, Bstorage;
-//
-// public:
-//   LinearMPCt(const int &_N, const int &_nx, const int &_nu);
-//   ~LinearMPCt();
-//
-//   // main functions
-//   virtual void construct();
-//   virtual VectorXd run(const VectorXd &x0, const MatrixXd &A,
-//                        const MatrixXd &B);
-//
-//   // dynamics
-//   virtual void init_dynamics(MatrixXd A, MatrixXd B);
-//   virtual void update_dynamics(MatrixXd A, MatrixXd B);
-// };
-
 }  // namespace nonlinear_controls
-#endif  // NONLINEAR_CONTROLS_CONTROLS_LINEAR_MPC_HPP
+
+#endif  // NONLINEAR_CONTROLS_CONTROLS_LINEAR_MPC_HPP_

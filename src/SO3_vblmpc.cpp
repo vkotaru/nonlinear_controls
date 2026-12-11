@@ -1,181 +1,199 @@
 #include "controls/SO3_vblmpc.h"
 
 #include <sstream>
+#include <stdexcept>
+
+#include "common/log.hpp"
+#include "common/utils.hpp"
 
 namespace nonlinear_controls {
 
-SO3VblMPC::SO3VblMPC(bool islti, int _N, double _dt) {
-  // temporary inertia matrix
-  Eigen::Matrix<double, 3, 3> J;
-  J << 112533, 0, 0, 0, 36203, 0, 0, 0, 42673;
-  J = J * 1e-6;
-  SO3VblMPC(islti, _N, _dt, J);
+Eigen::Matrix3d SO3VblMPC::default_inertia() {
+  return Eigen::Vector3d(0.112533, 0.036203, 0.042673).asDiagonal();
 }
 
-SO3VblMPC::SO3VblMPC(bool islti, int _N, double _dt, Eigen::Matrix<double, 3, 3> _J)
-    : IS_LTI(islti), dt(_dt), N(_N) {
-  nx = 6;
-  nu = 3;
-  inertia_ = _J;
+SO3VblMPC::SO3VblMPC(bool is_lti, int horizon, double dt)
+    : SO3VblMPC(is_lti, horizon, dt, default_inertia()) {}
+
+SO3VblMPC::SO3VblMPC(bool is_lti, int horizon, double dt, const Eigen::Matrix3d& inertia)
+    : SO3Controller(inertia), is_lti_(is_lti), horizon_(horizon), dt_(dt) {
+  if (horizon_ <= 0) {
+    throw std::invalid_argument("SO3VblMPC: horizon must be positive");
+  }
+  if (dt_ <= 0.0) {
+    throw std::invalid_argument("SO3VblMPC: dt must be positive");
+  }
+  if (!inertia_.isApprox(inertia_.transpose(), 1.0e-9)) {
+    throw std::invalid_argument("SO3VblMPC: inertia matrix must be symmetric");
+  }
+  const Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eig_solver(inertia_);
+  if (eig_solver.info() != Eigen::Success || eig_solver.eigenvalues().minCoeff() <= 0.0) {
+    throw std::invalid_argument("SO3VblMPC: inertia matrix must be positive definite");
+  }
+
   inertia_inv_ = inertia_.inverse();
+  mpc_solver_ = std::make_unique<MPCQPOases>(horizon_, nx_, nu_);
 
-  if (!IS_LTI) {
-    Logger::WARN("IS LTV is not yet implemented");
-  }
+  // Initialize linearized attitude error dynamics around zero desired angular velocity
+  const Eigen::Vector3d omega_d = Eigen::Vector3d::Zero();
+  a_ = MatrixXd::Identity(nx_, nx_);
+  b_ = MatrixXd::Zero(nx_, nu_);
+  generate_dynamics(omega_d, a_);
+  b_.bottomRows<3>() = inertia_inv_ * dt_;
+  mpc_solver_->init_dynamics(a_, b_);
 
-  if (verbose) {
-    std::ostringstream oss;
-    oss << "//////////////////////////////\n"
-        << "SO3VblMPC constructor\n"
-        << "inertia\n"
-        << inertia_ << "\ninertia_inv\n"
-        << inertia_inv_;
-    Logger::INFO(oss.str());
-  }
+  // Default stage, terminal, and input costs
+  q_ = MatrixXd::Zero(nx_, nx_);
+  q_.topLeftCorner<3, 3>() = 1000.0 * Eigen::Matrix3d::Identity();
+  q_.bottomRightCorner<3, 3>() = 100.0 * Eigen::Matrix3d::Identity();
 
-  if (IS_LTI) {
-    mpcSolver = std::make_unique<LinearMPC>(N, nx, nu);
-  } else {
-    mpcSolver = std::make_unique<LinearMPCt>(N, nx, nu);
-  }
+  p_ = MatrixXd::Zero(nx_, nx_);
+  p_ << 6.6514, 0.0, 0.0, 0.0894, 0.0, 0.0, 0.0, 6.5123, 0.0, 0.0, 0.0440, 0.0, 0.0, 0.0, 6.5231,
+      0.0, 0.0, 0.0475, 0.0894, 0.0, 0.0, 0.0293, 0.0, 0.0, 0.0, 0.0440, 0.0, 0.0, 0.0141, 0.0, 0.0,
+      0.0, 0.0475, 0.0, 0.0, 0.0152;
+  p_ *= 1.0e4;
 
-  // initialize dynamics
-  Eigen::Matrix<double, 3, 1> Omd;
-  Omd.setZero();
-  A.resize(nx, nx);
-  B.resize(nx, nu);
-  A.setIdentity();
-  generate_dynamics(Omd, A);
-  B << Eigen::Matrix<double, 3, 3>::Zero(), inertia_inv_;
-  B = B * dt;
-  if (IS_LTI) {
-    mpcSolver->init_dynamics(A, B);
-  }
-  if (verbose) {
-    std::ostringstream oss;
-    oss << "//////////////////////////////\n"
-        << "dt " << dt << "\n"
-        << "Initializing dynamics ...\n"
-        << "A:\n"
-        << A << "\nB:\n"
-        << B;
-    Logger::INFO(oss.str());
-  }
-  /// gains
-  Q.resize(nx, nx);
-  P.resize(nx, nx);
-  R.resize(nu, nu);
-  Q << 1000 * Eigen::Matrix<double, 3, 3>::Identity(), Eigen::Matrix<double, 3, 3>::Zero(),
-      Eigen::Matrix<double, 3, 3>::Zero(), 100 * Eigen::Matrix<double, 3, 3>::Identity();
-  P << 6.6514, -0.0000, -0.0000, 0.0894, -0.0000, -0.0000, -0.0000, 6.5123, -0.0000, -0.0000,
-      0.0440, -0.0000, -0.0000, -0.0000, 6.5231, -0.0000, -0.0000, 0.0475, 0.0894, -0.0000, -0.0000,
-      0.0293, -0.0000, -0.0000, -0.0000, 0.0440, -0.0000, -0.0000, 0.0141, -0.0000, -0.0000,
-      -0.0000, 0.0475, -0.0000, -0.0000, 0.0152;
-  P = 1e4 * P;
-  R = 1 * Eigen::Matrix<double, 3, 3>::Identity();
-  mpcSolver->set_gains(Q, P, R);
+  r_ = Eigen::Matrix3d::Identity();
+  mpc_solver_->set_gains(q_, p_, r_);
 
-  /// bounds
-  input_lb.resize(nu, 1);
-  input_ub.resize(nu, 1);
-  state_lb.resize(nx, 1);
-  state_ub.resize(nx, 1);
-  input_lb << -10, -10, -10;
-  input_ub << 10, 10, 10;
-  state_lb.setOnes();
-  state_lb = -100 * state_lb;
-  state_ub = -state_lb;
-  mpcSolver->set_input_bounds(input_lb, input_ub);
-  mpcSolver->set_state_bounds(state_lb, state_ub);
+  // Default bounds
+  input_lb_ = VectorXd::Constant(nu_, -10.0);
+  input_ub_ = VectorXd::Constant(nu_, 10.0);
+  state_lb_ = VectorXd::Constant(nx_, -100.0);
+  state_ub_ = VectorXd::Constant(nx_, 100.0);
+  mpc_solver_->set_input_bounds(input_lb_, input_ub_);
+  mpc_solver_->set_state_bounds(state_lb_, state_ub_);
 
-  //    uOpt.resize(nu * N, 1);
-
-  ///
-  if (IS_LTI) {
-    mpcSolver->construct();
-  }
+  mpc_solver_->construct();
 }
 
 SO3VblMPC::~SO3VblMPC() = default;
 
-void SO3VblMPC::generate_dynamics(Eigen::Matrix<double, 3, 1> Omd, MatrixXd& A) {
-  A << -utils::hat(Omd), Eigen::Matrix<double, 3, 3>::Identity(),
-      Eigen::Matrix<double, 3, 3>::Zero(),
-      inertia_inv_ * (utils::hat(inertia_ * Omd) - utils::hat(Omd) * inertia_);
-  A = Eigen::Matrix<double, 6, 6>::Identity() + A * dt;
+void SO3VblMPC::generate_dynamics(const Eigen::Vector3d& omega_d, MatrixXd& a) const {
+  Eigen::Matrix<double, 6, 6> a_cont = Eigen::Matrix<double, 6, 6>::Zero();
+  a_cont.topLeftCorner<3, 3>() = -utils::hat(omega_d);
+  a_cont.topRightCorner<3, 3>() = Eigen::Matrix3d::Identity();
+  a_cont.bottomRightCorner<3, 3>() =
+      inertia_inv_ * (utils::hat(inertia_ * omega_d) - utils::hat(omega_d) * inertia_);
+  a = Eigen::Matrix<double, 6, 6>::Identity() + a_cont * dt_;
 }
 
-void SO3VblMPC::init_dynamics(Eigen::Matrix<double, 3, 1> Omd) {
-  generate_dynamics(Omd, A);
-  mpcSolver->init_dynamics(A, B);
-  if (verbose) {
+void SO3VblMPC::init_dynamics(const Eigen::Vector3d& omega_d) {
+  generate_dynamics(omega_d, a_);
+  mpc_solver_->init_dynamics(a_, b_);
+  mpc_solver_->construct();
+  if (verbose_) {
     std::ostringstream oss;
-    oss << "////////////////////////////////////\n"
-        << "Omega " << Omd.transpose() << "\nA\n"
-        << A << "\nB\n"
-        << B;
-    Logger::INFO(oss.str());
+    oss << "SO3VblMPC::init_dynamics Omega_d=" << omega_d.transpose() << "\nA:\n"
+        << a_ << "\nB:\n"
+        << b_;
+    Logger::info(oss.str());
   }
 }
-void SO3VblMPC::init_dynamics(TSO3 attd) {
-  generate_dynamics(attd.Omega, A);
-  mpcSolver->init_dynamics(A, B);
+
+void SO3VblMPC::init_dynamics(const TSO3& att_d) {
+  init_dynamics(att_d.omega);
 }
 
-void SO3VblMPC::run(double dt, TSO3 x, TSO3 xd, Eigen::Matrix<double, 3, 1>& u) {
-  // time-varying trajectory with only operating point used for the dynamics
-  // for the next N steps
-  auto x0 = x - xd;
-  if (verbose) {
-    Logger::INFO("x:");
+void SO3VblMPC::construct() {
+  mpc_solver_->construct();
+}
+
+void SO3VblMPC::reset() {
+  mpc_solver_->reset();
+}
+
+void SO3VblMPC::run(double /*dt*/) {
+  Logger::error("SO3VblMPC::run(dt) requires state arguments");
+}
+
+std::optional<Eigen::Vector3d> SO3VblMPC::run(const VectorXd& err_state) {
+  const auto solution = mpc_solver_->run(err_state);
+  if (!solution.has_value()) {
+    return std::nullopt;
+  }
+  return Eigen::Vector3d(solution->topRows(nu_));
+}
+
+std::optional<Eigen::Vector3d> SO3VblMPC::run(const TSO3& state) {
+  Eigen::Vector3d u = Eigen::Vector3d::Zero();
+  if (!run(dt_, state, state_des_, u)) {
+    return std::nullopt;
+  }
+  return u;
+}
+
+bool SO3VblMPC::run(double /*dt*/, const TSO3& x, const TSO3& xd, Eigen::Vector3d& u) {
+  const Eigen::Matrix<double, 6, 1> x0 = x - xd;
+  if (verbose_) {
+    Logger::info("x:");
     x.print();
-    Logger::INFO("xd:");
+    Logger::info("xd:");
     xd.print();
     std::ostringstream oss;
     oss << "x0: " << x0.transpose();
-    Logger::INFO(oss.str());
+    Logger::info(oss.str());
   }
 
-  if (IS_LTI) {
-    mpcSolver->print();
-    uOpt = mpcSolver->run(x0);
-
-    if (verbose) {
-      std::ostringstream oss;
-      oss << "uOpt " << uOpt.transpose();
-      Logger::INFO(oss.str());
-    }
-  } else {
-    generate_dynamics(xd.Omega, A);
-    uOpt = mpcSolver->run(x - xd, A, B);
+  if (!is_lti_) {
+    generate_dynamics(xd.omega, a_);
+    mpc_solver_->update_dynamics(a_, b_);
+    mpc_solver_->construct();
   }
-  u = uOpt.block(0, 0, 3, 1);
-  u += x.Omega.cross(inertia_ * x.Omega);
-  u += -inertia_ *
-       (x.Omega.cross(x.R.transpose() * xd.R * xd.Omega) - x.R.transpose() * xd.R * xd.d_omega);
+
+  const auto solution = mpc_solver_->run(x0);
+  if (!solution.has_value()) {
+    return false;
+  }
+
+  const Eigen::Vector3d u_fb = solution->topRows(nu_);
+  if (verbose_) {
+    std::ostringstream oss;
+    oss << "u_fb: " << u_fb.transpose();
+    Logger::info(oss.str());
+  }
+
+  u = u_fb;
+  u += x.omega.cross(inertia_ * x.omega);
+  u += -inertia_ * (x.omega.cross(x.rotation.transpose() * xd.rotation * xd.omega) -
+                    x.rotation.transpose() * xd.rotation * xd.d_omega);
+  return true;
 }
 
-void SO3VblMPC::set_gains(const MatrixXd& _Q, const MatrixXd& _P, const MatrixXd& _R) {
-  this->Q = _Q;
-  this->P = _P;
-  this->R = _R;
-
-  std::ostringstream oss;
-  oss << "SO3VblMPC: setting gains\nQ:\n" << _Q << "\nP:\n" << _P << "\nR:\n" << _R;
-  Logger::INFO(oss.str());
-
-  mpcSolver->set_gains(Q, P, R);
+void SO3VblMPC::set_gains(const MatrixXd& q, const MatrixXd& p, const MatrixXd& r) {
+  mpc_solver_->set_gains(q, p, r);
+  q_ = q;
+  p_ = p;
+  r_ = r;
+  if (verbose_) {
+    std::ostringstream oss;
+    oss << "SO3VblMPC: setting gains\nQ:\n" << q << "\nP:\n" << p << "\nR:\n" << r;
+    Logger::info(oss.str());
+  }
 }
 
-void SO3VblMPC::set_input_bounds(VectorXd lb, VectorXd ub) {
-  this->input_lb = lb;
-  this->input_ub = ub;
-  mpcSolver->set_input_bounds(lb, ub);
+void SO3VblMPC::set_input_bounds(const VectorXd& lb, const VectorXd& ub) {
+  mpc_solver_->set_input_bounds(lb, ub);
+  input_lb_ = lb;
+  input_ub_ = ub;
 }
 
-void SO3VblMPC::set_state_bounds(VectorXd lb, VectorXd ub) {
-  this->state_lb = lb;
-  this->state_ub = ub;
-  mpcSolver->set_state_bounds(lb, ub);
+void SO3VblMPC::set_state_bounds(const VectorXd& lb, const VectorXd& ub) {
+  mpc_solver_->set_state_bounds(lb, ub);
+  state_lb_ = lb;
+  state_ub_ = ub;
 }
+
+void SO3VblMPC::set_verbose(bool verbose) {
+  verbose_ = verbose;
+  mpc_solver_->set_verbose(verbose);
+}
+
+void SO3VblMPC::update_state(TSO3& state, const Eigen::Vector3d& input) const {
+  state.rotation = SO3(state.rotation * utils::exp_so3(state.omega * dt_));
+  const Eigen::Vector3d d_omega =
+      inertia_inv_ * (input - state.omega.cross(inertia_ * state.omega));
+  state.omega += d_omega * dt_;
+}
+
 }  // namespace nonlinear_controls

@@ -1,15 +1,30 @@
 #include "controls/SE3_vblmpc.h"
+
+#include <stdexcept>
+
+#include "common/constants.h"
+
 namespace nonlinear_controls {
 
-SE3VblMPC::SE3VblMPC(bool islti, const int N, const double dt, const double m,
-                     const Eigen::Matrix3d& J)
-    : GeometricController(),
-      IS_LTI(islti),
-      N(N),
-      mass_(m),
-      inertia_(J),
-      pos_mpc_(N, dt),
-      att_mpc_(islti, N, dt, J) {}
+namespace {
+
+double validate_positive_mass(double mass) {
+  if (mass <= 0.0) {
+    throw std::invalid_argument("SE3VblMPC: mass must be positive");
+  }
+  return mass;
+}
+
+}  // namespace
+
+SE3VblMPC::SE3VblMPC(bool is_lti, int horizon, double dt, double mass,
+                     const Eigen::Matrix3d& inertia)
+    : is_lti_(is_lti),
+      horizon_(horizon),
+      mass_(validate_positive_mass(mass)),
+      inertia_(inertia),
+      pos_mpc_(horizon, dt),
+      att_mpc_(is_lti, horizon, dt, inertia) {}
 
 SE3VblMPC::~SE3VblMPC() = default;
 
@@ -17,16 +32,26 @@ void SE3VblMPC::init() {
   att_mpc_.init_dynamics(Eigen::Vector3d::Zero());
 }
 
-void SE3VblMPC::run(double dt, TSE3 x, TSE3 xd, Wrench& u) {
-  // translational force
-  Eigen::Matrix<double, 12, 1> errors = x - xd;
-  u.force = pos_mpc_.run(errors.head(6));
-  u.force += mass_ * (Eigen::Vector3d() << 0.0, 0.0, 9.81).finished();
+void SE3VblMPC::reset() {
+  pos_mpc_.reset();
+  att_mpc_.reset();
+}
 
-  // rotational torque
-  Eigen::Vector3d torque;
-  att_mpc_.run(dt, x.extract_tso3(), xd.extract_tso3(), torque);
+bool SE3VblMPC::run(double dt, const TSE3& x, const TSE3& xd, Wrench& u) {
+  const Eigen::Matrix<double, 12, 1> errors = x - xd;
+  const auto accel_opt = pos_mpc_.run(errors.head<6>());
+  if (!accel_opt.has_value()) {
+    return false;
+  }
+
+  Eigen::Vector3d torque = Eigen::Vector3d::Zero();
+  if (!att_mpc_.run(dt, x.extract_tso3(), xd.extract_tso3(), torque)) {
+    return false;
+  }
+
+  u.force = mass_ * (*accel_opt + constants::kGravityVector + xd.acceleration);
   u.torque = torque;
+  return true;
 }
 
 }  // namespace nonlinear_controls

@@ -1,4 +1,9 @@
 /**
- * \mainpage Main Page
- * NONLINEAR_CONTROLS
+ * \mainpage Nonlinear Controls
+ *
+ * A modern C++17 library for nonlinear control systems, featuring:
+ * - Lie group and manifold data types (`SO3`, `TSO3`, `TSE3`, `S2`, `TS2`)
+ * - Geometric tracking controllers (`SO3Controller`, `SE3Controller`, `SO3Clf`)
+ * - Linear and variation-based Model Predictive Control (`MPCQPOases`, `DoubleIntMPC`, `SO3VblMPC`, `SE3VblMPC`)
+ * - Point-mass simulation dynamics (`PointMass3D`)
  */

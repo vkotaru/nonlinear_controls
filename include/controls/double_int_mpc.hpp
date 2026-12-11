@@ -1,120 +1,204 @@
-#ifndef NONLINEAR_CONTROLS_DOUBLE_INT_MPC_HPP
-#define NONLINEAR_CONTROLS_DOUBLE_INT_MPC_HPP
+#ifndef NONLINEAR_CONTROLS_CONTROLS_DOUBLE_INT_MPC_HPP_
+#define NONLINEAR_CONTROLS_CONTROLS_DOUBLE_INT_MPC_HPP_
 
-#include <eigen3/Eigen/Dense>
-#include <iostream>
+#include <Eigen/Dense>
+
 #include <memory>
-#include <qpOASES.hpp>
+#include <optional>
 #include <sstream>
+#include <stdexcept>
 
+#include "common/constants.h"
 #include "common/log.hpp"
-#include "mpc_qpoases.hpp"
+#include "controls/mpc_qpoases.hpp"
 
 namespace nonlinear_controls {
 
-template <unsigned int D>
+/**
+ * @brief Discrete-time double-integrator translational MPC in \f$\mathbb{R}^{\text{Dim}}\f$.
+ *
+ * State is \f$x = [p; v] \in \mathbb{R}^{2 \cdot \text{Dim}}\f$ and input is
+ * \f$u = a \in \mathbb{R}^{\text{Dim}}\f$, with dynamics
+ * \f$p_{k+1} = p_k + \Delta t v_k + \frac{1}{2}\Delta t^2 a_k\f$,
+ * \f$v_{k+1} = v_k + \Delta t a_k\f$.
+ *
+ * @tparam Dim Spatial dimension (> 0), e.g., 1, 2, or 3.
+ */
+template <unsigned int Dim>
 class DoubleIntMPC {
-protected:
-  const double g{G_SI};
-  int N, nx, nu;
-  double dt;
-
-  std::unique_ptr<LinearMPC> mpcSolver;
-  VectorXd err_state, uOpt;
-
-  MatrixXd A, B;                                    // Dynamics
-  MatrixXd Q, P, R;                                 // gains
-  VectorXd state_lb, state_ub, input_lb, input_ub;  // bounds
+  static_assert(Dim > 0, "DoubleIntMPC spatial dimension Dim must be positive");
 
 public:
-  DoubleIntMPC(const int N, const double _dt) : N(N), dt(_dt) {
-    nx = 2 * D;
-    nu = D;
-    mpcSolver = std::make_unique<LinearMPC>(N, nx, nu);
-    /////////////////////////////////////////////////
-    /// setting up discrete-translational dynamics
-    /// x_{k+1} = x_{k} + dt*v_{k} + 0.5*dt*dt*a_{k}
-    /// v_{k+1} = v_{k} + dt*a_{k}
-    /////////////////////////////////////////////////
-    A.resize(nx, nx);
-    B.resize(nx, nu);
-    A.setIdentity();
-    A.topRightCorner(3, 3) += dt * Eigen::Matrix<double, D, D>::Identity();
-    B << 0.5 * dt * dt * Eigen::Matrix<double, D, D>::Identity(),
-        dt * Eigen::Matrix<double, D, D>::Identity();
-    mpcSolver->init_dynamics(A, B);
+  static constexpr int kDim = static_cast<int>(Dim);
 
-    /// gains
-    Q.resize(nx, nx);
-    P.resize(nx, nx);
-    R.resize(nu, nu);
-    Q << 1000 * Eigen::Matrix<double, D, D>::Identity(), Eigen::Matrix<double, D, D>::Zero(),
-        Eigen::Matrix<double, D, D>::Zero(), 100 * Eigen::Matrix<double, D, D>::Identity();
-    P << 8.1314, 0.0000, -0.0000, 0.6327, -0.0000, -0.0000, 0.0000, 8.1314, 0.0000, 0.0000, 0.6327,
-        0.0000, -0.0000, 0.0000, 8.1314, -0.0000, 0.0000, 0.6327, 0.6327, 0.0000, -0.0000, 0.2606,
-        -0.0000, -0.0000, -0.0000, 0.6327, 0.0000, -0.0000, 0.2606, 0.0000, -0.0000, 0.0000, 0.6327,
-        -0.0000, 0.0000, 0.2606;
-    P = 1e4 * P;
-    R = 1 * Eigen::Matrix<double, D, D>::Identity();
-    mpcSolver->set_gains(Q, P, R);
+  /**
+   * @brief Construct a double-integrator MPC controller.
+   * @param horizon Prediction horizon \f$N > 0\f$.
+   * @param dt Discretization time step \f$\Delta t > 0\f$ [s].
+   * @throws std::invalid_argument if @p horizon <= 0 or @p dt <= 0.
+   */
+  DoubleIntMPC(int horizon, double dt)
+      : horizon_(validate_horizon(horizon)),
+        nx_(2 * static_cast<long>(Dim)),
+        nu_(static_cast<long>(Dim)),
+        dt_(validate_dt(dt)) {
+    mpc_solver_ = std::make_unique<MPCQPOases>(horizon_, nx_, nu_);
 
-    /// bounds
-    input_lb.resize(nu, 1);
-    input_ub.resize(nu, 1);
-    state_lb.resize(nx, 1);
-    state_ub.resize(nx, 1);
-    input_lb << -g, -g, -g;
-    input_ub << g, g, g;
-    state_lb.setOnes();
-    state_lb = -100 * state_lb;
-    state_ub = -state_lb;
-    mpcSolver->set_input_bounds(input_lb, input_ub);
-    mpcSolver->set_state_bounds(state_lb, state_ub);
+    // Discrete-time double integrator dynamics: x_{k+1} = A x_k + B u_k
+    a_ = MatrixXd::Identity(nx_, nx_);
+    a_.topRightCorner(kDim, kDim) += dt_ * Eigen::Matrix<double, kDim, kDim>::Identity();
+    b_ = MatrixXd::Zero(nx_, nu_);
+    b_.topRows(kDim) = 0.5 * dt_ * dt_ * Eigen::Matrix<double, kDim, kDim>::Identity();
+    b_.bottomRows(kDim) = dt_ * Eigen::Matrix<double, kDim, kDim>::Identity();
+    mpc_solver_->init_dynamics(a_, b_);
 
-    uOpt.resize(nu * N, 1);
+    // Default stage, terminal, and input cost weights
+    q_ = MatrixXd::Zero(nx_, nx_);
+    q_.topLeftCorner(kDim, kDim) = 1000.0 * Eigen::Matrix<double, kDim, kDim>::Identity();
+    q_.bottomRightCorner(kDim, kDim) = 100.0 * Eigen::Matrix<double, kDim, kDim>::Identity();
 
-    ///
-    mpcSolver->construct();
+    p_ = MatrixXd::Zero(nx_, nx_);
+    p_.topLeftCorner(kDim, kDim) = 8.1314e4 * Eigen::Matrix<double, kDim, kDim>::Identity();
+    p_.topRightCorner(kDim, kDim) = 0.6327e4 * Eigen::Matrix<double, kDim, kDim>::Identity();
+    p_.bottomLeftCorner(kDim, kDim) = 0.6327e4 * Eigen::Matrix<double, kDim, kDim>::Identity();
+    p_.bottomRightCorner(kDim, kDim) = 0.2606e4 * Eigen::Matrix<double, kDim, kDim>::Identity();
+
+    r_ = Eigen::Matrix<double, kDim, kDim>::Identity();
+    mpc_solver_->set_gains(q_, p_, r_);
+
+    // Default state and acceleration bounds
+    input_lb_ = VectorXd::Constant(nu_, -constants::kGravity);
+    input_ub_ = VectorXd::Constant(nu_, constants::kGravity);
+    state_lb_ = VectorXd::Constant(nx_, -100.0);
+    state_ub_ = VectorXd::Constant(nx_, 100.0);
+    mpc_solver_->set_input_bounds(input_lb_, input_ub_);
+    mpc_solver_->set_state_bounds(state_lb_, state_ub_);
+
+    mpc_solver_->construct();
   }
 
   ~DoubleIntMPC() = default;
 
-  void set_gains(const MatrixXd& _Q, const MatrixXd& _P, const MatrixXd& _R) {
-    this->Q = _Q;
-    this->P = _P;
-    this->R = _R;
-
-    std::ostringstream oss;
-    oss << "DoubleIntMPC: setting gains\nQ:\n" << _Q << "\nP:\n" << _P << "\nR:\n" << _R;
-    Logger::INFO(oss.str());
-
-    mpcSolver->set_gains(_Q, _P, _R);
+  /// @brief Set MPC quadratic cost weights (call construct() afterwards).
+  void set_gains(const MatrixXd& q, const MatrixXd& p, const MatrixXd& r) {
+    mpc_solver_->set_gains(q, p, r);
+    q_ = q;
+    p_ = p;
+    r_ = r;
+    if (verbose_) {
+      std::ostringstream oss;
+      oss << "DoubleIntMPC: setting gains\nQ:\n" << q << "\nP:\n" << p << "\nR:\n" << r;
+      Logger::info(oss.str());
+    }
   }
 
-  void set_input_bounds(VectorXd lb, VectorXd ub) {
-    this->input_lb = lb;
-    this->input_ub = ub;
-    mpcSolver->set_input_bounds(lb, ub);
+  /// @brief Set acceleration input box bounds (call construct() afterwards).
+  void set_input_bounds(const VectorXd& lb, const VectorXd& ub) {
+    mpc_solver_->set_input_bounds(lb, ub);
+    input_lb_ = lb;
+    input_ub_ = ub;
   }
 
-  void set_state_bounds(VectorXd lb, VectorXd ub) {
-    this->state_lb = lb;
-    this->state_ub = ub;
-    mpcSolver->set_state_bounds(lb, ub);
+  /// @brief Set state box bounds (call construct() afterwards).
+  void set_state_bounds(const VectorXd& lb, const VectorXd& ub) {
+    mpc_solver_->set_state_bounds(lb, ub);
+    state_lb_ = lb;
+    state_ub_ = ub;
   }
 
-  void construct() {
-    /// call this function after any update in the MPC parameters
-    mpcSolver->construct();
+  /// @brief Recompute condensed QP matrices after modifying gains or bounds.
+  void construct() { mpc_solver_->construct(); }
+
+  /// @brief Reset the underlying QP solver state.
+  void reset() { mpc_solver_->reset(); }
+
+  /// @brief Enable or disable verbose logging.
+  void set_verbose(bool verbose) {
+    verbose_ = verbose;
+    mpc_solver_->set_verbose(verbose);
   }
 
-  VectorXd run(VectorXd _err_state) {
-    uOpt = mpcSolver->run(_err_state);
-    return uOpt.block(0, 0, nu, 1);
+  /**
+   * @brief Compute optimal control input regulating @p err_state to zero.
+   * @param err_state Error state vector of size @ref state_dim().
+   * @return First control input \f$u_0^* \in \mathbb{R}^{\text{Dim}}\f$ or `std::nullopt`.
+   */
+  std::optional<VectorXd> run(const VectorXd& err_state) {
+    const auto solution = mpc_solver_->run(err_state);
+    if (!solution.has_value()) {
+      return std::nullopt;
+    }
+    return VectorXd(solution->topRows(nu_));
   }
 
-  VectorXd updateState(VectorXd state, VectorXd input) { return this->A * state + this->B * input; }
+  /**
+   * @brief Compute optimal control input driving @p state toward @p goal_state.
+   * @param state Current state vector of size @ref state_dim().
+   * @param goal_state Target state vector of size @ref state_dim().
+   * @return First control input \f$u_0^* \in \mathbb{R}^{\text{Dim}}\f$ or `std::nullopt`.
+   */
+  std::optional<VectorXd> run(const VectorXd& state, const VectorXd& goal_state) {
+    const auto solution = mpc_solver_->run(state, goal_state);
+    if (!solution.has_value()) {
+      return std::nullopt;
+    }
+    return VectorXd(solution->topRows(nu_));
+  }
+
+  /// @brief Propagate one discrete step \f$x_{k+1} = A x_k + B u_k\f$.
+  [[nodiscard]] VectorXd update_state(const VectorXd& state, const VectorXd& input) const {
+    if (state.size() != nx_ || input.size() != nu_) {
+      throw std::invalid_argument("DoubleIntMPC::update_state: state or input size mismatch");
+    }
+    return a_ * state + b_ * input;
+  }
+
+  /// @brief Get discrete state transition matrix \f$A\f$.
+  [[nodiscard]] const MatrixXd& a() const { return a_; }
+  /// @brief Get discrete input matrix \f$B\f$.
+  [[nodiscard]] const MatrixXd& b() const { return b_; }
+  /// @brief Get prediction horizon.
+  [[nodiscard]] int horizon() const { return horizon_; }
+  /// @brief Get state dimension (\f$2 \cdot \text{Dim}\f$).
+  [[nodiscard]] long state_dim() const { return nx_; }
+  /// @brief Get input dimension (\f$\text{Dim}\f$).
+  [[nodiscard]] long input_dim() const { return nu_; }
+  /// @brief Get discretization time step [s].
+  [[nodiscard]] double dt() const { return dt_; }
+
+private:
+  static int validate_horizon(int horizon) {
+    if (horizon <= 0) {
+      throw std::invalid_argument("DoubleIntMPC: horizon must be positive");
+    }
+    return horizon;
+  }
+
+  static double validate_dt(double dt) {
+    if (dt <= 0.0) {
+      throw std::invalid_argument("DoubleIntMPC: dt must be positive");
+    }
+    return dt;
+  }
+
+  int horizon_;
+  long nx_;
+  long nu_;
+  double dt_;
+  bool verbose_{false};
+
+  std::unique_ptr<MPCQPOases> mpc_solver_;
+  MatrixXd a_;
+  MatrixXd b_;
+  MatrixXd q_;
+  MatrixXd p_;
+  MatrixXd r_;
+  VectorXd state_lb_;
+  VectorXd state_ub_;
+  VectorXd input_lb_;
+  VectorXd input_ub_;
 };
 
 }  // namespace nonlinear_controls
-#endif  // NONLINEAR_CONTROLS_DOUBLE_INT_MPC_HPP
+
+#endif  // NONLINEAR_CONTROLS_CONTROLS_DOUBLE_INT_MPC_HPP_

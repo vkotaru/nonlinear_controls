@@ -1,76 +1,61 @@
 # Contributing to nonlinear_controls
 
-Thank you for your interest in contributing! This document provides guidelines for contributing to the project.
+Thank you for your interest in contributing! This document provides guidelines for developing and submitting changes.
 
 ## Development Setup
 
-1. Clone the repository with submodules:
+1. Clone the repository:
    ```bash
-   git clone --recursive https://github.com/vkotaru/nonlinear_controls.git
+   git clone https://github.com/vkotaru/nonlinear_controls.git
    cd nonlinear_controls
    ```
 
-2. Install dependencies:
+2. Install system prerequisites (Ubuntu/Debian):
    ```bash
-   # Ubuntu/Debian
-   sudo apt-get install libeigen3-dev cmake
-
-   # macOS
-   brew install eigen cmake
+   sudo apt-get install libeigen3-dev cmake ninja-build clang-format clang-tidy
    ```
+   Missing dependencies (`qpOASES`, `googletest`, or `Eigen3`) are fetched automatically by CMake `FetchContent` unless `-DNLC_ALLOW_FETCHCONTENT=OFF` is set.
 
-3. Build with tests enabled:
+3. Build and run unit tests with sanitizers and strict warnings:
    ```bash
-   cmake -B build -DCMAKE_BUILD_TYPE=Debug -DNLC_BUILD_TESTS=ON
-   cmake --build build -j$(nproc)
-   ```
-
-4. Run tests:
-   ```bash
-   ctest --test-dir build --output-on-failure
+   cmake --preset sanitizers
+   cmake --build --preset sanitizers
+   ctest --preset sanitizers
    ```
 
 ## Code Style
 
-This project uses clang-format for code formatting. The configuration is in `.clang-format`.
+This project follows the Google C++ Style Guide as enforced by `.clang-format` and `.clang-tidy`:
 
-### Before committing:
+- **Classes, structs, enums**: `CamelCase`
+- **Functions, methods, namespaces, local variables**: `snake_case`
+- **Private and protected member variables**: `snake_case_` (trailing underscore)
+- **Global / static / enum constants**: `kCamelCase`
+- **Include guards**: `NONLINEAR_CONTROLS_<DIR>_<FILE>_<EXT>_`
+- **Headers**: Use `<Eigen/...>` (not `<eigen3/Eigen/...>`), avoid `using namespace` in headers, and document public APIs with Doxygen comments.
+
+### Formatting and Static Analysis Checks
+
+Before committing or pushing:
 
 ```bash
-# Format all source files
-find src include -name '*.cpp' -o -name '*.hpp' -o -name '*.h' | xargs clang-format -i
+# Format all headers, library sources, tests, and examples
+find include src tests examples \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' \) -print0 | \
+  xargs -0 clang-format -i
 
-# Check formatting (CI will fail if this produces changes)
-find src include -name '*.cpp' -o -name '*.hpp' -o -name '*.h' | xargs clang-format --dry-run --Werror
+# Verify formatting (enforced in CI)
+find include src tests examples \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' \) -print0 | \
+  xargs -0 clang-format --dry-run --Werror
+
+# Run clang-tidy (enforced in CI)
+find src examples tests -name '*.cpp' -print0 | \
+  xargs -0 -n1 clang-tidy -p build/sanitizers --warnings-as-errors='*'
 ```
-
-### Style Guidelines
-
-- Follow the Google C++ Style Guide with modifications in `.clang-format`
-- Use `snake_case` for functions and variables
-- Use `CamelCase` for class names
-- Use `UPPER_CASE` for constants
-- Add Doxygen documentation for public APIs
 
 ## Testing
 
-- Write tests for all new features
-- Run the full test suite before submitting a PR
-- Maintain test coverage for critical functionality
-
-### Adding Tests
-
-Tests use Google Test framework. Add new test files to `tests/` and update `tests/CMakeLists.txt`:
-
-```cpp
-#include <gtest/gtest.h>
-#include "your_header.hpp"
-
-TEST(YourTestSuite, TestName) {
-    // Test implementation
-    EXPECT_EQ(expected, actual);
-}
-```
+- Add or update GoogleTest unit tests in `tests/` and register new test executables in `tests/CMakeLists.txt`.
+- Verify both Release (`-DNLC_WARNINGS_AS_ERRORS=ON`) and Debug+Sanitizer builds pass before opening a pull request.
 
 ## Pull Request Process
 
@@ -78,35 +63,5 @@ TEST(YourTestSuite, TestName) {
    ```bash
    git checkout -b feature/your-feature-name
    ```
-
-2. Make your changes and ensure:
-   - All tests pass
-   - Code is formatted with clang-format
-   - New features have tests
-   - Documentation is updated if needed
-
-3. Commit with clear messages:
-   ```bash
-   git commit -m "Add feature X that does Y"
-   ```
-
-4. Push and create a Pull Request:
-   ```bash
-   git push origin feature/your-feature-name
-   ```
-
-5. Wait for CI to pass and request review
-
-## Reporting Issues
-
-When reporting issues, please include:
-
-- A clear description of the problem
-- Steps to reproduce
-- Expected vs actual behavior
-- Your environment (OS, compiler, CMake version)
-- Relevant code snippets or error messages
-
-## Questions?
-
-Feel free to open an issue for questions or discussions about the project.
+2. Ensure formatting, `clang-tidy`, unit tests, and Doxygen checks pass cleanly.
+3. Push your branch and open a Pull Request against `master`. All CI checks (`CI Gate`) must pass before merging.
