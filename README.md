@@ -7,10 +7,11 @@ A modern C++17 library for nonlinear control systems, including Model Predictive
 
 ## Features
 
-- **Linear & Variation-Based MPC**: Condensed `MPCQPOases`, `DoubleIntMPC<Dim>`, `SO3VblMPC` (LTI & LTV), and `SE3VblMPC`
+- **Linear & Variation-Based MPC**: Condensed `MPCQPOases` (LTI & LTV), `DoubleIntMPC<Dim>`, `SO3VblMPC`, `SE3VblMPC`, and `GeometricMPC` for arbitrary [`vkotaru/geomech`](https://github.com/vkotaru/geomech) models
+- **Offline `geomech` C++/Eigen Codegen**: Standalone headers under `include/models/` generated via [`tools/geomech_to_cpp.py`](tools/geomech_to_cpp.py) (`FreeRigidBodyModel`, `RigidPendulumModel`, `SphericalPendulumModel`, `QuadrotorModel`, `QuadrotorSuspendedLoadModel`) with zero Python runtime dependency
 - **Geometric Controllers**: `SO3Controller`, `SE3Controller`, and `SO3Clf` CLF-QP attitude controller
-- **Manifold Data Types**: `SO3`, `TSO3`, `TSE3`, `S2`, `TS2`, `SpecialOrthogonal`, `Sn`, `Gains`, `Wrench`
-- **Simulation Dynamics**: `PointMass3D` with logging and CSV export
+- **Manifold Data Types & Integrators**: `SO3`, `TSO3`, `TSE3`, `S2`, `TS2`, Lie-group RKMK4, `log_so3`, `tangent_basis`, and Padé [13/13] `matrix_exp`
+- **Simulation Dynamics**: `PointMass3D` and `GeometricDynamicsModel` with logging and CSV export
 
 ## Requirements
 
@@ -125,6 +126,43 @@ int main() {
 }
 ```
 
+### Geometric MPC (with `geomech`-Generated Jacobians)
+
+```cpp
+#include <models/quadrotor_model.hpp>
+#include <nonlinear_controls.h>
+
+namespace nlc = nonlinear_controls;
+
+int main() {
+  nlc::models::QuadrotorModel quadrotor;
+  nlc::GeometricMPCConfig config;
+  config.horizon = 10;
+  config.dt = 0.02;
+
+  nlc::GeometricMPC mpc(quadrotor, config);
+  const Eigen::VectorXd x_eq =
+      nlc::models::QuadrotorModel::pack_state(Eigen::Vector3d(0.0, 0.0, 1.0),
+                                              Eigen::Matrix3d::Identity());
+  Eigen::VectorXd u_eq = Eigen::VectorXd::Zero(4);
+  u_eq(0) = quadrotor.params().m * quadrotor.params().g;
+  mpc.linearize_at(x_eq, u_eq);
+
+  const Eigen::VectorXd x0 = nlc::models::QuadrotorModel::pack_state(
+      Eigen::Vector3d(0.2, -0.1, 0.8), nlc::utils::rotm_z(0.1));
+  if (const auto res = mpc.solve(x0)) {
+    const Eigen::VectorXd next_state = quadrotor.step_rkmk4(x0, res->u0, config.dt);
+    (void)next_state;
+  }
+}
+```
+
+To regenerate built-in C++ model headers from Python (`vkotaru/geomech`), see [`tools/README.md`](tools/README.md):
+
+```bash
+python3 tools/geomech_to_cpp.py --all-builtin --format
+```
+
 ## Running Tests & Linters
 
 ```bash
@@ -156,13 +194,15 @@ doxygen Doxyfile
 nonlinear_controls/
 ├── cmake/              # CMake dependency management & package config
 ├── include/
-│   ├── common/         # Constants, logging, math utils, qpOASES Eigen wrapper
-│   ├── controls/       # Geometric, CLF-QP, and MPC controllers
+│   ├── common/         # Constants, discretization, logging, math utils, qpOASES Eigen wrapper
+│   ├── controls/       # Geometric, CLF-QP, Linear/LTV & Geometric MPC controllers
 │   ├── data_types/     # SO3, SE3, S2, manifolds, Gains, Wrench
-│   └── dynamics/       # Point-mass dynamics
+│   ├── dynamics/       # Point-mass and GeometricDynamicsModel interfaces
+│   └── models/         # Offline geomech-generated C++/Eigen dynamics & Jacobians
 ├── src/                # Library implementations
 ├── tests/              # GoogleTest unit tests
 ├── examples/           # Example applications
+├── tools/              # Offline geomech -> C++/Eigen codegen tool
 └── scripts/            # Reference MATLAB scripts
 ```
 

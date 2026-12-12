@@ -3,6 +3,7 @@
 
 // common
 #include "common/constants.h"
+#include "common/discretization.hpp"
 #include "common/log.hpp"
 #include "common/qpoases_eigen.hpp"
 #include "common/utils.hpp"
@@ -14,6 +15,7 @@
 #include "controls/controllers.h"
 
 // dynamics
+#include "dynamics/geometric_model.hpp"
 #include "dynamics/point_mass.hpp"
 
 #endif  // NONLINEAR_CONTROLS_NONLINEAR_CONTROLS_H_

@@ -5,6 +5,7 @@
 
 #include <optional>
 #include <stdexcept>
+#include <vector>
 
 #include "common/constants.h"
 #include "common/qpoases_eigen.hpp"
@@ -131,6 +132,56 @@ public:
     }
     a_ = a;
     b_ = b;
+    is_ltv_ = false;
+    a_seq_.clear();
+    b_seq_.clear();
+    d_seq_.clear();
+  }
+
+  /**
+   * @brief Set discrete-time linear time-varying (LTV) affine dynamics sequence
+   * \f$x_{k+1} = A_k x_k + B_k u_k + d_k\f$ over the prediction horizon.
+   *
+   * @param a_seq Sequence of @ref horizon() state matrices (\f$n_x \times n_x\f$).
+   * @param b_seq Sequence of @ref horizon() input matrices (\f$n_x \times n_u\f$).
+   * @param d_seq Sequence of @ref horizon() affine drift vectors (\f$n_x\f$).
+   * @throws std::invalid_argument on sequence length or matrix/vector dimension mismatch.
+   */
+  virtual void set_ltv_dynamics(const std::vector<MatrixXd>& a_seq,
+                                const std::vector<MatrixXd>& b_seq,
+                                const std::vector<VectorXd>& d_seq) {
+    const auto expected_len = static_cast<std::size_t>(horizon_);
+    if (a_seq.size() != expected_len || b_seq.size() != expected_len ||
+        d_seq.size() != expected_len) {
+      throw std::invalid_argument(
+          "LinearMPCBase::set_ltv_dynamics: sequence lengths must match horizon");
+    }
+    for (std::size_t k = 0; k < expected_len; ++k) {
+      if (a_seq[k].rows() != nx_ || a_seq[k].cols() != nx_) {
+        throw std::invalid_argument("LinearMPCBase::set_ltv_dynamics: A_k dimension mismatch");
+      }
+      if (b_seq[k].rows() != nx_ || b_seq[k].cols() != nu_) {
+        throw std::invalid_argument("LinearMPCBase::set_ltv_dynamics: B_k dimension mismatch");
+      }
+      if (d_seq[k].size() != nx_) {
+        throw std::invalid_argument("LinearMPCBase::set_ltv_dynamics: d_k dimension mismatch");
+      }
+    }
+    a_seq_ = a_seq;
+    b_seq_ = b_seq;
+    d_seq_ = d_seq;
+    is_ltv_ = true;
+  }
+
+  /**
+   * @brief Set discrete-time LTV dynamics sequence \f$x_{k+1} = A_k x_k + B_k u_k\f$ (zero drift).
+   * @param a_seq Sequence of @ref horizon() state matrices (\f$n_x \times n_x\f$).
+   * @param b_seq Sequence of @ref horizon() input matrices (\f$n_x \times n_u\f$).
+   */
+  virtual void set_ltv_dynamics(const std::vector<MatrixXd>& a_seq,
+                                const std::vector<MatrixXd>& b_seq) {
+    const std::vector<VectorXd> zero_d(static_cast<std::size_t>(horizon_), VectorXd::Zero(nx_));
+    set_ltv_dynamics(a_seq, b_seq, zero_d);
   }
 
   /// @brief Assemble condensed QP matrices from current dynamics, gains, and bounds.
@@ -206,6 +257,8 @@ public:
   [[nodiscard]] long state_dim() const { return nx_; }
   /// @brief Get input dimension \f$n_u\f$.
   [[nodiscard]] long input_dim() const { return nu_; }
+  /// @brief Return whether time-varying horizon dynamics are active.
+  [[nodiscard]] bool is_ltv() const { return is_ltv_; }
 
   /**
    * @brief Check whether @p x lies within configured state bounds (inclusive, within @p tol).
@@ -254,6 +307,11 @@ protected:
   MatrixXd a_;
   MatrixXd b_;
 
+  bool is_ltv_{false};
+  std::vector<MatrixXd> a_seq_;
+  std::vector<MatrixXd> b_seq_;
+  std::vector<VectorXd> d_seq_;
+
   Bounds state_bounds_;
   Bounds input_bounds_;
 
@@ -266,9 +324,9 @@ protected:
 /**
  * @brief Dense condensed linear MPC formulation using state substitution.
  *
- * Eliminates state variables via \f$X = S_x x_0 + S_u U\f$, yielding quadratic cost
- * \f$J(U) = U^T H U + 2 x_0^T F U + \text{const}\f$ with \f$H = S_u^T \bar{Q} S_u + \bar{R}\f$
- * and \f$F = S_x^T \bar{Q} S_u\f$.
+ * Eliminates state variables via \f$X = S_x x_0 + S_u U + S_d\f$, yielding quadratic cost
+ * \f$J(U) = U^T H U + 2 (F^T x_0 + S_u^T \bar{Q} S_d)^T U + \text{const}\f$ with
+ * \f$H = S_u^T \bar{Q} S_u + \bar{R}\f$ and \f$F = S_x^T \bar{Q} S_u\f$.
  */
 class LinearMPC : public LinearMPCBase {
 public:
@@ -276,15 +334,17 @@ public:
     n_vars_ = horizon_ * nu_;
     n_cons_ = (horizon_ + 1) * nx_;
 
-    sx_ = MatrixXd::Zero(nx_ * (horizon_ + 1), nx_);
-    su_ = MatrixXd::Zero(nx_ * (horizon_ + 1), n_vars_);
+    sx_ = MatrixXd::Zero(n_cons_, nx_);
+    su_ = MatrixXd::Zero(n_cons_, n_vars_);
+    sd_ = VectorXd::Zero(n_cons_);
 
-    q_bar_ = MatrixXd::Zero(nx_ * (horizon_ + 1), nx_ * (horizon_ + 1));
+    q_bar_ = MatrixXd::Zero(n_cons_, n_cons_);
     r_bar_ = MatrixXd::Zero(n_vars_, n_vars_);
     refresh_block_costs();
 
     h_ = MatrixXd::Identity(n_vars_, n_vars_);
     f_ = MatrixXd::Zero(nx_, n_vars_);
+    g_offset_ = VectorXd::Zero(n_vars_);
 
     u_lb_ = VectorXd::Constant(n_vars_, -constants::kInfinity);
     u_ub_ = VectorXd::Constant(n_vars_, constants::kInfinity);
@@ -303,6 +363,40 @@ public:
     LinearMPCBase::set_state_bounds(lb, ub);
     x_lb_ = lb.replicate(horizon_ + 1, 1);
     x_ub_ = ub.replicate(horizon_ + 1, 1);
+    has_horizon_state_bounds_ = false;
+  }
+
+  /**
+   * @brief Set time-varying input box constraints stacked across the horizon
+   * (\f$\text{lb} \le U \le \text{ub}\f$, size \f$N n_u\f$).
+   * @throws std::invalid_argument on dimension mismatch or if any \f$\text{lb}_i > \text{ub}_i\f$.
+   */
+  virtual void set_horizon_input_bounds(const VectorXd& lb_stacked, const VectorXd& ub_stacked) {
+    if (lb_stacked.size() != n_vars_ || ub_stacked.size() != n_vars_) {
+      throw std::invalid_argument("LinearMPC::set_horizon_input_bounds: dimension mismatch");
+    }
+    if ((lb_stacked.array() > ub_stacked.array()).any()) {
+      throw std::invalid_argument("LinearMPC::set_horizon_input_bounds: lb must not exceed ub");
+    }
+    u_lb_ = lb_stacked;
+    u_ub_ = ub_stacked;
+  }
+
+  /**
+   * @brief Set time-varying state error box constraints stacked across steps \f$0 \dots N\f$
+   * (size \f$(N + 1) n_x\f$).
+   * @throws std::invalid_argument on dimension mismatch or if any \f$\text{lb}_i > \text{ub}_i\f$.
+   */
+  virtual void set_horizon_state_bounds(const VectorXd& lb_stacked, const VectorXd& ub_stacked) {
+    if (lb_stacked.size() != n_cons_ || ub_stacked.size() != n_cons_) {
+      throw std::invalid_argument("LinearMPC::set_horizon_state_bounds: dimension mismatch");
+    }
+    if ((lb_stacked.array() > ub_stacked.array()).any()) {
+      throw std::invalid_argument("LinearMPC::set_horizon_state_bounds: lb must not exceed ub");
+    }
+    x_lb_ = lb_stacked;
+    x_ub_ = ub_stacked;
+    has_horizon_state_bounds_ = true;
   }
 
   void set_gains(const MatrixXd& q, const MatrixXd& p, const MatrixXd& r) override {
@@ -310,25 +404,42 @@ public:
     refresh_block_costs();
   }
 
-  /// @brief Build prediction matrices \f$(S_x, S_u)\f$ and condensed cost matrices \f$(H, F)\f$.
+  /// @brief Build prediction matrices \f$(S_x, S_u, S_d)\f$ and condensed cost matrices.
   void construct() override {
+    sx_.setZero();
+    su_.setZero();
+    sd_.setZero();
     sx_.topRows(nx_).setIdentity();
-    su_.topRows(nx_).setZero();
 
-    for (long i = 0; i < horizon_; ++i) {
-      sx_.block(nx_ * (i + 1), 0, nx_, nx_) = a_ * sx_.block(nx_ * i, 0, nx_, nx_);
-      if (i == 0) {
-        su_.block(nx_ * (i + 1), 0, nx_, nu_) = b_;
-      } else {
-        su_.block(nx_ * (i + 1), 0, nx_, nu_) = a_ * su_.block(nx_ * i, 0, nx_, nu_);
-        su_.block(nx_ * (i + 1), nu_, nx_, nu_ * (horizon_ - 1)) =
-            su_.block(nx_ * i, 0, nx_, nu_ * (horizon_ - 1));
+    if (!is_ltv_) {
+      for (long i = 0; i < horizon_; ++i) {
+        sx_.block(nx_ * (i + 1), 0, nx_, nx_) = a_ * sx_.block(nx_ * i, 0, nx_, nx_);
+        if (i == 0) {
+          su_.block(nx_ * (i + 1), 0, nx_, nu_) = b_;
+        } else {
+          su_.block(nx_ * (i + 1), 0, nx_, nu_) = a_ * su_.block(nx_ * i, 0, nx_, nu_);
+          su_.block(nx_ * (i + 1), nu_, nx_, nu_ * (horizon_ - 1)) =
+              su_.block(nx_ * i, 0, nx_, nu_ * (horizon_ - 1));
+        }
+      }
+    } else {
+      for (long i = 0; i < horizon_; ++i) {
+        const auto idx = static_cast<std::size_t>(i);
+        const long row_prev = nx_ * i;
+        const long row_curr = nx_ * (i + 1);
+        sx_.block(row_curr, 0, nx_, nx_) = a_seq_[idx] * sx_.block(row_prev, 0, nx_, nx_);
+        if (i > 0) {
+          su_.block(row_curr, 0, nx_, nu_ * i) = a_seq_[idx] * su_.block(row_prev, 0, nx_, nu_ * i);
+        }
+        su_.block(row_curr, nu_ * i, nx_, nu_) = b_seq_[idx];
+        sd_.segment(row_curr, nx_) = a_seq_[idx] * sd_.segment(row_prev, nx_) + d_seq_[idx];
       }
     }
 
     h_ = su_.transpose() * q_bar_ * su_ + r_bar_;
     h_ = 0.5 * (h_ + h_.transpose());
     f_ = sx_.transpose() * q_bar_ * su_;
+    g_offset_ = su_.transpose() * q_bar_ * sd_;
     qp_initialized_ = true;
   }
 
@@ -340,7 +451,13 @@ public:
     Eigen::MatrixXd x_traj = Eigen::MatrixXd::Zero(nx_, horizon_);
     Eigen::VectorXd x = x0_;
     for (long i = 0; i < horizon_; ++i) {
-      x = a_ * x + b_ * u_array_.segment(nu_ * i, nu_);
+      const Eigen::VectorXd u_k = u_array_.segment(nu_ * i, nu_);
+      if (is_ltv_) {
+        const auto idx = static_cast<std::size_t>(i);
+        x = a_seq_[idx] * x + b_seq_[idx] * u_k + d_seq_[idx];
+      } else {
+        x = a_ * x + b_ * u_k;
+      }
       x_traj.col(i) = x;
     }
     return x_traj;
@@ -354,6 +471,8 @@ public:
   [[nodiscard]] const MatrixXd& state_prediction_matrix() const { return sx_; }
   /// @brief Access input-to-state prediction matrix \f$S_u\f$.
   [[nodiscard]] const MatrixXd& input_prediction_matrix() const { return su_; }
+  /// @brief Access affine drift prediction vector \f$S_d\f$.
+  [[nodiscard]] const VectorXd& drift_prediction_vector() const { return sd_; }
 
 protected:
   void refresh_block_costs() {
@@ -366,15 +485,18 @@ protected:
 
   MatrixXd sx_;
   MatrixXd su_;
+  VectorXd sd_;
   MatrixXd q_bar_;
   MatrixXd r_bar_;
   MatrixXd h_;
   MatrixXd f_;
+  VectorXd g_offset_;
   VectorXd x_lb_;
   VectorXd x_ub_;
   VectorXd u_lb_;
   VectorXd u_ub_;
   VectorXd u_array_;
+  bool has_horizon_state_bounds_{false};
 };
 
 }  // namespace nonlinear_controls
