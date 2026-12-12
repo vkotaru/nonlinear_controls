@@ -9,6 +9,7 @@
 #include "controls/base_control.h"
 #include "controls/double_int_mpc.hpp"
 #include "controls/geometric_control.h"
+#include "controls/geometric_mpc.hpp"
 #include "controls/linear_mpc.hpp"
 #include "controls/mpc_qpoases.hpp"
 

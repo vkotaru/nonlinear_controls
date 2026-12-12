@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <stdexcept>
 
 #include "common/constants.h"
 
@@ -161,6 +162,79 @@ inline Eigen::Matrix3d exp_so3(const Eigen::Vector3d& omega) {
   const double sin_over_theta = std::sin(theta) / theta;
   const double one_minus_cos_over_theta_sq = (1.0 - std::cos(theta)) / (theta * theta);
   return Eigen::Matrix3d::Identity() + sin_over_theta * k + one_minus_cos_over_theta_sq * (k * k);
+}
+
+/**
+ * @brief Logarithm map \f$\log(R)^\vee \in \mathbb{R}^3\f$ from \f$SO(3)\f$ to axis-angle.
+ *
+ * Numerically stable at identity (\f$\theta \to 0\f$) and \f$\theta \to \pi\f$.
+ *
+ * @param r 3x3 rotation matrix in \f$SO(3)\f$.
+ * @return Axis-angle rotation vector \f$\theta \in \mathbb{R}^3\f$ such that
+ * \f$\exp(\hat{\theta}) = R\f$.
+ */
+[[nodiscard]] inline Eigen::Vector3d log_so3(const Eigen::Matrix3d& r) {
+  static constexpr double kPi = 3.14159265358979323846;
+  const Eigen::Vector3d skew_vec = vee(r - r.transpose());
+  const double skew_norm = skew_vec.norm();
+  const double theta = std::atan2(skew_norm, r.trace() - 1.0);
+
+  if (theta < 1.0e-7) {
+    return 0.5 * (1.0 + (theta * theta) / 6.0) * skew_vec;
+  }
+
+  if (kPi - theta < 1.0e-5) {
+    const Eigen::Matrix3d sym = 0.25 * (r + r.transpose()) + 0.5 * Eigen::Matrix3d::Identity();
+    int max_idx = 0;
+    if (sym(1, 1) > sym(max_idx, max_idx)) {
+      max_idx = 1;
+    }
+    if (sym(2, 2) > sym(max_idx, max_idx)) {
+      max_idx = 2;
+    }
+    Eigen::Vector3d axis = sym.col(max_idx);
+    const double axis_norm = axis.norm();
+    axis = (axis_norm > 1.0e-12) ? Eigen::Vector3d(axis / axis_norm) : Eigen::Vector3d::UnitX();
+    if (skew_norm > 1.0e-12 && skew_vec.dot(axis) < 0.0) {
+      axis = -axis;
+    }
+    return theta * axis;
+  }
+
+  return (theta / skew_norm) * skew_vec;
+}
+
+/**
+ * @brief Construct a deterministic right-handed orthonormal basis for \f$T_q S^2\f$.
+ *
+ * Returns \f$B_q = [b_1, b_2] \in \mathbb{R}^{3 \times 2}\f$ orthogonal to \f$q\f$ with
+ * \f$b_1 \times b_2 = q / \|q\|\f$, matching `geomech.simulation.control.tangent_basis`.
+ *
+ * @param q Non-zero 3D vector whose normalized direction defines the point on \f$S^2\f$.
+ * @return Orthonormal 3x2 tangent basis matrix.
+ * @throws std::invalid_argument if @p q has near-zero norm.
+ */
+[[nodiscard]] inline Eigen::Matrix<double, 3, 2> tangent_basis(const Eigen::Vector3d& q) {
+  const double norm = q.norm();
+  if (norm <= 1.0e-12) {
+    throw std::invalid_argument("tangent_basis: vector q must be non-zero");
+  }
+  const Eigen::Vector3d q_unit = q / norm;
+  int min_idx = 0;
+  if (std::abs(q_unit(1)) < std::abs(q_unit(min_idx))) {
+    min_idx = 1;
+  }
+  if (std::abs(q_unit(2)) < std::abs(q_unit(min_idx))) {
+    min_idx = 2;
+  }
+  const Eigen::Vector3d e = Eigen::Vector3d::Unit(min_idx);
+  const Eigen::Vector3d b1 = (e - e.dot(q_unit) * q_unit).normalized();
+  const Eigen::Vector3d b2 = q_unit.cross(b1);
+
+  Eigen::Matrix<double, 3, 2> basis;
+  basis.col(0) = b1;
+  basis.col(1) = b2;
+  return basis;
 }
 
 }  // namespace nonlinear_controls::utils
