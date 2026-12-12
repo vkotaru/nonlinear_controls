@@ -100,6 +100,8 @@ set(NLC_SOURCES
   src/SO3_clf.cpp
   src/SO3_control.cpp
   src/SO3_vblmpc.cpp
+  src/geometric_model.cpp
+  src/geometric_mpc.cpp
 )
 
 add_library(nonlinear_controls ${NLC_SOURCES})
@@ -134,6 +136,13 @@ if(NLC_BUILD_EXAMPLES)
   add_executable(example_point_mass examples/mpc_point_mass.cpp)
   target_link_libraries(example_point_mass PRIVATE nonlinear_controls::nonlinear_controls)
   nlc_configure_target(example_point_mass)
+
+  add_executable(example_geometric_mpc_quadrotor examples/geometric_mpc_quadrotor.cpp)
+  target_link_libraries(example_geometric_mpc_quadrotor
+    PRIVATE
+      nonlinear_controls::nonlinear_controls
+  )
+  nlc_configure_target(example_geometric_mpc_quadrotor)
 endif()
 
 # ------------------------------------------------------------------------------

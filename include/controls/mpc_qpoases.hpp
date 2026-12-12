@@ -37,12 +37,18 @@ public:
     data_.ub = u_ub_;
   }
 
+  void set_horizon_input_bounds(const VectorXd& lb_stacked, const VectorXd& ub_stacked) override {
+    LinearMPC::set_horizon_input_bounds(lb_stacked, ub_stacked);
+    data_.lb = u_lb_;
+    data_.ub = u_ub_;
+  }
+
   /// @brief Assemble condensed QP matrices and reset solver initialization flag.
   void construct() override {
     LinearMPC::construct();
 
     // qpOASES solves min 0.5 * U^T * H_qp * U + g_qp^T * U, while MPC cost is U^T * H * U + 2 *
-    // x0^T * F * U.
+    // (F^T * x0 + S_u^T * Q_bar * S_d)^T * U.
     data_.h = 2.0 * h_;
     data_.lb = u_lb_;
     data_.ub = u_ub_;
@@ -68,9 +74,9 @@ public:
 
   /// @brief Update linear gradient and state constraint bounds for error state @p err_x0.
   void update_qp_arrays(const VectorXd& err_x0) override {
-    data_.lb_a = x_lb_ - sx_ * err_x0;
-    data_.ub_a = x_ub_ - sx_ * err_x0;
-    data_.g = 2.0 * f_.transpose() * err_x0;
+    data_.lb_a = x_lb_ - sx_ * err_x0 - sd_;
+    data_.ub_a = x_ub_ - sx_ * err_x0 - sd_;
+    data_.g = 2.0 * (f_.transpose() * err_x0 + g_offset_);
   }
 
   /// @brief Solve MPC regulating state @p x0 to zero.
@@ -87,18 +93,30 @@ public:
     if (x0.size() != nx_ || x_ref.size() != nx_) {
       throw std::invalid_argument("MPCQPOases::run: x0 or x_ref size mismatch");
     }
-    if (!valid_state(x0, 1.0e-9)) {
-      if (verbose_) {
-        Logger::error("MPCQPOases: infeasible initial state");
+    const VectorXd err_x0 = x0 - x_ref;
+    if (has_horizon_state_bounds_) {
+      const bool valid_x0 = (err_x0.array() >= x_lb_.head(nx_).array() - 1.0e-9).all() &&
+                            (err_x0.array() <= x_ub_.head(nx_).array() + 1.0e-9).all();
+      if (!valid_x0) {
+        if (verbose_) {
+          Logger::error("MPCQPOases: infeasible initial state against horizon bounds");
+        }
+        return std::nullopt;
       }
-      return std::nullopt;
+    } else {
+      if (!valid_state(x0, 1.0e-9)) {
+        if (verbose_) {
+          Logger::error("MPCQPOases: infeasible initial state");
+        }
+        return std::nullopt;
+      }
+      x_lb_ = (state_bounds_.lb - x_ref).replicate(horizon_ + 1, 1);
+      x_ub_ = (state_bounds_.ub - x_ref).replicate(horizon_ + 1, 1);
     }
 
     x0_ = x0;
     x_ref_ = x_ref;
-    x_lb_ = (state_bounds_.lb - x_ref).replicate(horizon_ + 1, 1);
-    x_ub_ = (state_bounds_.ub - x_ref).replicate(horizon_ + 1, 1);
-    return solve_qp(x0 - x_ref);
+    return solve_qp(err_x0);
   }
 
   /// @brief Update dynamics \f$(A, B)\f$, reconstruct QP matrices, and regulate @p x0 to zero.
@@ -119,7 +137,13 @@ public:
     Eigen::MatrixXd x_traj = Eigen::MatrixXd::Zero(nx_, horizon_);
     Eigen::VectorXd x = x0_ - x_ref_;
     for (long i = 0; i < horizon_; ++i) {
-      x = a_ * x + b_ * u_array_.segment(nu_ * i, nu_);
+      const Eigen::VectorXd u_k = u_array_.segment(nu_ * i, nu_);
+      if (is_ltv_) {
+        const auto idx = static_cast<std::size_t>(i);
+        x = a_seq_[idx] * x + b_seq_[idx] * u_k + d_seq_[idx];
+      } else {
+        x = a_ * x + b_ * u_k;
+      }
       x_traj.col(i) = x + x_ref_;
     }
     return x_traj;
