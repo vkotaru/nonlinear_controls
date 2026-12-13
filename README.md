@@ -10,7 +10,7 @@ A modern C++17 library for nonlinear control systems, including Model Predictive
 - **Linear & Variation-Based MPC**: Condensed `MPCQPOases` (LTI & LTV), `DoubleIntMPC<Dim>`, `SO3VblMPC`, `SE3VblMPC`, and `GeometricMPC` for arbitrary [`vkotaru/geomech`](https://github.com/vkotaru/geomech) models
 - **Offline `geomech` C++/Eigen Codegen**: Standalone headers under `include/models/` generated via [`tools/geomech_to_cpp.py`](tools/geomech_to_cpp.py) (`FreeRigidBodyModel`, `RigidPendulumModel`, `SphericalPendulumModel`, `QuadrotorModel`, `QuadrotorSuspendedLoadModel`) with zero Python runtime dependency
 - **Geometric Controllers**: `SO3Controller`, `SE3Controller`, and `SO3Clf` CLF-QP attitude controller
-- **Manifold Data Types & Integrators**: `SO3`, `TSO3`, `TSE3`, `S2`, `TS2`, Lie-group RKMK4, `log_so3`, `tangent_basis`, and Padé [13/13] `matrix_exp`
+- **Manifold Data Types & Integrators**: `SO3`, `TSO3`, `TSE3`, `S2`, `TS2`, Lie-group RKMK4, `log_so3`, `tangent_basis`, Padé [13/13] `matrix_exp`, and quadrotor differential flatness (`flat2state`)
 - **Simulation Dynamics**: `PointMass3D` and `GeometricDynamicsModel` with logging and CSV export
 
 ## Requirements
