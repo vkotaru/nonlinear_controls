@@ -31,68 +31,21 @@ std::pair<Eigen::VectorXd, Eigen::VectorXd> figure_eight_reference(
   const double s2 = std::sin(2.0 * w * t);
   const double c2 = std::cos(2.0 * w * t);
 
-  const Eigen::Vector3d pos(0.8 * s1, 0.4 * s2, 0.15 * (1.0 - c2));
-  const Eigen::Vector3d vel(0.8 * w * c1, 0.8 * w * c2, 0.3 * w * s2);
-  const Eigen::Vector3d acc(-0.8 * w2 * s1, -1.6 * w2 * s2, 0.6 * w2 * c2);
-  const Eigen::Vector3d jerk(-0.8 * w3 * c1, -3.2 * w3 * c2, -1.2 * w3 * s2);
-  const Eigen::Vector3d snap(0.8 * w4 * s1, 6.4 * w4 * s2, -2.4 * w4 * c2);
+  nlc::FlatOutput flat;
+  flat.position = Eigen::Vector3d(0.8 * s1, 0.4 * s2, 0.15 * (1.0 - c2));
+  flat.velocity = Eigen::Vector3d(0.8 * w * c1, 0.8 * w * c2, 0.3 * w * s2);
+  flat.acceleration = Eigen::Vector3d(-0.8 * w2 * s1, -1.6 * w2 * s2, 0.6 * w2 * c2);
+  flat.jerk = Eigen::Vector3d(-0.8 * w3 * c1, -3.2 * w3 * c2, -1.2 * w3 * s2);
+  flat.snap = Eigen::Vector3d(0.8 * w4 * s1, 6.4 * w4 * s2, -2.4 * w4 * c2);
 
-  auto unit_derivs = [](const Eigen::Vector3d& v, const Eigen::Vector3d& vd,
-                        const Eigen::Vector3d& vdd) {
-    const double n = v.norm();
-    const Eigen::Vector3d u = v / n;
-    const Eigen::Matrix3d proj = Eigen::Matrix3d::Identity() - u * u.transpose();
-    const Eigen::Vector3d ud = (proj * vd) / n;
-    const double nd = u.dot(vd);
-    const Eigen::Vector3d udd =
-        (proj * vdd) / n - ((ud * u.transpose() + u * ud.transpose()) * vd) / n - ud * (nd / n);
-    struct Result {
-      Eigen::Vector3d u;
-      Eigen::Vector3d ud;
-      Eigen::Vector3d udd;
-    };
-    return Result{u, ud, udd};
-  };
+  nlc::FlatQuadrotorParams flat_params;
+  flat_params.mass = params.m;
+  flat_params.gravity = params.g;
+  flat_params.inertia = params.j;
+  flat_params.e3 = params.e3;
 
-  const Eigen::Vector3d force = params.m * (acc + params.g * params.e3);
-  const Eigen::Vector3d force_d = params.m * jerk;
-  const Eigen::Vector3d force_dd = params.m * snap;
-
-  const auto b3 = unit_derivs(force, force_d, force_dd);
-  const Eigen::Vector3d e1 = Eigen::Vector3d::UnitX();
-  const Eigen::Vector3d c = b3.u.cross(e1);
-  const Eigen::Vector3d cd = b3.ud.cross(e1);
-  const Eigen::Vector3d cdd = b3.udd.cross(e1);
-  const auto b2 = unit_derivs(c, cd, cdd);
-
-  const Eigen::Vector3d b1 = b2.u.cross(b3.u);
-  const Eigen::Vector3d b1d = b2.ud.cross(b3.u) + b2.u.cross(b3.ud);
-  const Eigen::Vector3d b1dd = b2.udd.cross(b3.u) + 2.0 * b2.ud.cross(b3.ud) + b2.u.cross(b3.udd);
-
-  Eigen::Matrix3d r;
-  r.col(0) = b1;
-  r.col(1) = b2.u;
-  r.col(2) = b3.u;
-
-  Eigen::Matrix3d rd;
-  rd.col(0) = b1d;
-  rd.col(1) = b2.ud;
-  rd.col(2) = b3.ud;
-
-  Eigen::Matrix3d rdd;
-  rdd.col(0) = b1dd;
-  rdd.col(1) = b2.udd;
-  rdd.col(2) = b3.udd;
-
-  const Eigen::Vector3d omega = nlc::utils::vee(r.transpose() * rd);
-  const Eigen::Matrix3d x_mat = r.transpose() * rdd;
-  const Eigen::Vector3d omega_dot = nlc::utils::vee(0.5 * (x_mat - x_mat.transpose()));
-
-  Eigen::VectorXd x_ref = nlc::models::QuadrotorModel::pack_state(pos, r, vel, omega);
-  Eigen::VectorXd u_ref(4);
-  u_ref(0) = force.dot(b3.u);
-  u_ref.segment<3>(1) = params.j * omega_dot + omega.cross(params.j * omega);
-  return {x_ref, u_ref};
+  const nlc::FlatState state = nlc::flat2state(flat, flat_params);
+  return {state.to_quadrotor_state(), state.to_quadrotor_input()};
 }
 
 int run_demo(long horizon, int ltv_steps) {

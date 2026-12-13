@@ -4,6 +4,7 @@
 // common
 #include "common/constants.h"
 #include "common/discretization.hpp"
+#include "common/flatness.hpp"
 #include "common/log.hpp"
 #include "common/qpoases_eigen.hpp"
 #include "common/utils.hpp"
