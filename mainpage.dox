@@ -1,9 +1,49 @@
 /**
  * \mainpage Nonlinear Controls
  *
- * A modern C++17 library for nonlinear control systems, featuring:
- * - Lie group and manifold data types (`SO3`, `TSO3`, `TSE3`, `S2`, `TS2`)
- * - Geometric tracking controllers (`SO3Controller`, `SE3Controller`, `SO3Clf`)
- * - Linear and variation-based Model Predictive Control (`MPCQPOases`, `DoubleIntMPC`, `SO3VblMPC`, `SE3VblMPC`)
- * - Point-mass simulation dynamics (`PointMass3D`)
+ * A modern C++17 library for nonlinear control systems on Euclidean spaces and Lie groups
+ * (\f$\mathbb{R}^n\f$, \f$SO(3)\f$, \f$SE(3)\f$, \f$S^2\f$), providing geometric tracking
+ * controllers, CLF-QP attitude control, differential flatness, and condensed LTI/LTV Model
+ * Predictive Control solvers backed by qpOASES.
+ *
+ * ## Core Modules
+ *
+ * | Area | Key Types &amp; Functions | Header |
+ * |------|---------------------------|--------|
+ * | Manifolds &amp; Lie Groups | nonlinear_controls::SO3, nonlinear_controls::TSO3, nonlinear_controls::TSE3, nonlinear_controls::S2, nonlinear_controls::TS2 | `data_types/data_types.hpp` |
+ * | Differential Flatness | nonlinear_controls::FlatOutput, nonlinear_controls::FlatState, nonlinear_controls::flat2state() | `common/flatness.hpp` |
+ * | Math &amp; Discretization | `log_so3()`, `exp_so3()`, `tangent_basis()`, `matrix_exp()`, `discretize_zoh()` | `common/utils.hpp`, `common/discretization.hpp` |
+ * | Geometric &amp; CLF Controllers | nonlinear_controls::SO3Controller, nonlinear_controls::SE3Controller, nonlinear_controls::SO3Clf | `controls/controllers.h` |
+ * | Linear &amp; Variation-Based MPC | nonlinear_controls::MPCQPOases, nonlinear_controls::DoubleIntMPC, nonlinear_controls::SO3VblMPC, nonlinear_controls::SE3VblMPC | `controls/controllers.h` |
+ * | Arbitrary-Manifold Geometric MPC | nonlinear_controls::GeometricMPC, nonlinear_controls::GeometricDynamicsModel | `controls/geometric_mpc.hpp` |
+ * | Simulation Dynamics | nonlinear_controls::PointMass3D, nonlinear_controls::GeometricDynamicsModel | `dynamics/point_mass.hpp`, `dynamics/geometric_model.hpp` |
+ *
+ * ## Built-in `geomech`-Generated Models
+ *
+ * Standalone C++17 / Eigen model headers under `include/models/` generated offline from
+ * [vkotaru/geomech](https://github.com/vkotaru/geomech) with zero Python runtime dependency:
+ *
+ * | Model Class | Configuration Manifold | State Dim | Reduced Dim | Input Dim | Header |
+ * |-------------|------------------------|-----------|-------------|-----------|--------|
+ * | nonlinear_controls::models::FreeRigidBodyModel | \f$SO(3)\f$ | 12 | 6 | 3 | `models/free_rigid_body_model.hpp` |
+ * | nonlinear_controls::models::RigidPendulumModel | \f$SO(3)\f$ | 12 | 6 | 3 | `models/rigid_pendulum_model.hpp` |
+ * | nonlinear_controls::models::SphericalPendulumModel | \f$S^2\f$ | 6 | 4 | 3 | `models/spherical_pendulum_model.hpp` |
+ * | nonlinear_controls::models::QuadrotorModel | \f$\mathbb{R}^3 \times SO(3)\f$ | 18 | 12 | 4 | `models/quadrotor_model.hpp` |
+ * | nonlinear_controls::models::QuadrotorSuspendedLoadModel | \f$\mathbb{R}^3 \times SO(3) \times S^2\f$ | 24 | 16 | 4 | `models/quadrotor_suspended_load_model.hpp` |
+ *
+ * ## Quick Build &amp; Examples
+ *
+ * ```bash
+ * cmake --preset release
+ * cmake --build --preset release
+ * ctest --preset release
+ * ./build/release/example_point_mass --horizon 10
+ * ./build/release/example_geometric_mpc_quadrotor --horizon 10 --steps 80
+ * ```
+ *
+ * ## Links
+ *
+ * - [Source Repository](https://github.com/vkotaru/nonlinear_controls)
+ * - [Offline Codegen Guide (`tools/README.md`)](https://github.com/vkotaru/nonlinear_controls/blob/master/tools/README.md)
+ * - [Contributing Guidelines (`CONTRIBUTING.md`)](https://github.com/vkotaru/nonlinear_controls/blob/master/CONTRIBUTING.md)
  */
