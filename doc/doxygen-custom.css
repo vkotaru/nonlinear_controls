@@ -1,0 +1,213 @@
+/* Lightweight Doxygen 1.9.x theme aligned with GitHub documentation styling */
+
+:root {
+  --nlc-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --nlc-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  --nlc-fg: #1f2328;
+  --nlc-fg-muted: #59636e;
+  --nlc-bg: #ffffff;
+  --nlc-surface: #f6f8fa;
+  --nlc-border: #d0d7de;
+  --nlc-accent: #0969da;
+  --nlc-accent-hover: #0550ae;
+}
+
+html,
+body,
+table,
+div,
+p,
+dl {
+  font-family: var(--nlc-font-sans);
+  color: var(--nlc-fg);
+}
+
+code,
+pre,
+.fragment,
+.ttc,
+.ttname,
+.memproto,
+.paramname,
+.memItemLeft,
+.memItemRight {
+  font-family: var(--nlc-font-mono);
+}
+
+a {
+  color: var(--nlc-accent);
+  text-decoration: none;
+}
+
+a:hover {
+  color: var(--nlc-accent-hover);
+  text-decoration: underline;
+}
+
+#top {
+  background: var(--nlc-bg);
+  border-bottom: 1px solid var(--nlc-border);
+}
+
+#titlearea {
+  background: var(--nlc-surface);
+  border-bottom: 1px solid var(--nlc-border);
+  padding: 6px 12px;
+}
+
+#projectname {
+  font-size: 1.45rem;
+  font-weight: 700;
+  color: var(--nlc-fg);
+}
+
+#projectnumber {
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--nlc-fg-muted);
+  margin-left: 6px;
+}
+
+#projectbrief {
+  font-size: 0.9rem;
+  color: var(--nlc-fg-muted);
+}
+
+#side-nav {
+  background: var(--nlc-surface);
+  border-right: 1px solid var(--nlc-border);
+}
+
+#nav-tree {
+  background: var(--nlc-surface);
+}
+
+#nav-tree .item {
+  line-height: 24px;
+}
+
+#nav-tree .selected {
+  background: #ddf4ff;
+  color: var(--nlc-accent-hover);
+  text-shadow: none;
+}
+
+#nav-tree .selected a {
+  color: var(--nlc-accent-hover);
+  font-weight: 600;
+}
+
+.ui-resizable-e {
+  background: var(--nlc-border);
+  width: 2px;
+}
+
+.header {
+  background: var(--nlc-bg);
+  border-bottom: 1px solid var(--nlc-border);
+}
+
+.header .title {
+  font-size: 1.5rem;
+  font-weight: 700;
+  padding: 12px 18px;
+}
+
+div.contents {
+  max-width: 1080px;
+  margin: 18px 24px 36px 24px;
+  line-height: 1.6;
+  font-size: 15px;
+}
+
+div.contents h1,
+div.contents h2,
+div.contents h3 {
+  color: var(--nlc-fg);
+  font-weight: 600;
+  margin-top: 1.4em;
+  margin-bottom: 0.6em;
+}
+
+div.contents h1 {
+  border-bottom: 1px solid var(--nlc-border);
+  padding-bottom: 0.3em;
+}
+
+div.contents h2.groupheader {
+  border-bottom: 1px solid var(--nlc-border);
+  color: var(--nlc-fg);
+  padding-bottom: 4px;
+}
+
+div.fragment {
+  background: var(--nlc-surface);
+  border: 1px solid var(--nlc-border);
+  border-radius: 6px;
+  padding: 10px 14px;
+  margin: 10px 0;
+  overflow-x: auto;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+table.markdownTable {
+  border-collapse: collapse;
+  margin: 12px 0;
+  width: auto;
+  border: 1px solid var(--nlc-border);
+}
+
+table.markdownTable th {
+  background: var(--nlc-surface);
+  color: var(--nlc-fg);
+  font-weight: 600;
+  border: 1px solid var(--nlc-border);
+  padding: 8px 12px;
+  text-align: left;
+}
+
+table.markdownTable td {
+  border: 1px solid var(--nlc-border);
+  padding: 8px 12px;
+}
+
+table.markdownTable tr:nth-child(even) td {
+  background: #fbfcfd;
+}
+
+.memitem {
+  border: 1px solid var(--nlc-border);
+  border-radius: 6px;
+  margin-bottom: 16px;
+  overflow: hidden;
+  box-shadow: none;
+}
+
+.memproto {
+  background: var(--nlc-surface);
+  border-bottom: 1px solid var(--nlc-border);
+  color: var(--nlc-fg);
+  text-shadow: none;
+  padding: 8px 12px;
+}
+
+.memdoc {
+  background: var(--nlc-bg);
+  padding: 12px 16px;
+  box-shadow: none;
+}
+
+div.ingroups {
+  font-size: 0.85rem;
+}
+
+.navpath ul {
+  background: var(--nlc-surface);
+  border-top: 1px solid var(--nlc-border);
+  color: var(--nlc-fg-muted);
+}
+
+.navpath li.footer {
+  color: var(--nlc-fg-muted);
+}
