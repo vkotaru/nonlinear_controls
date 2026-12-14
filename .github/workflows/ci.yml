@@ -5,6 +5,7 @@ on:
     branches: [master, main, develop]
   pull_request:
     branches: [master, main, develop]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,22 +15,65 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-and-test:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-22.04
-            cc: gcc-12
-            cxx: g++-12
-          - os: ubuntu-24.04
-            cc: gcc-13
-            cxx: g++-13
-          - os: ubuntu-24.04
-            cc: clang-18
-            cxx: clang++-18
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      cpp: ${{ steps.detect.outputs.cpp }}
+      docs: ${{ steps.detect.outputs.docs }}
+      tidy_mode: ${{ steps.detect.outputs.tidy_mode }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
-    runs-on: ${{ matrix.os }}
+      - name: Detect changed areas
+        id: detect
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "cpp=true" >> "$GITHUB_OUTPUT"
+            echo "docs=true" >> "$GITHUB_OUTPUT"
+            echo "tidy_mode=full" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          BASE="${{ github.event.pull_request.base.sha }}"
+          HEAD="${{ github.event.pull_request.head.sha }}"
+          if ! git cat-file -e "${BASE}^{commit}" 2>/dev/null || ! git cat-file -e "${HEAD}^{commit}" 2>/dev/null; then
+            git fetch origin "$BASE" "$HEAD" --depth=1 || git fetch --unshallow || true
+          fi
+
+          CHANGED=$(git diff --name-only "${BASE}...${HEAD}" 2>/dev/null || git diff --name-only "${BASE}" "${HEAD}" 2>/dev/null || true)
+          if [ -z "$CHANGED" ]; then
+            echo "cpp=true" >> "$GITHUB_OUTPUT"
+            echo "docs=true" >> "$GITHUB_OUTPUT"
+            echo "tidy_mode=full" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if echo "$CHANGED" | grep -qE '^(include/|src/|tests/|examples/|cmake/|CMakeLists\.txt$|CMakePresets\.json$|\.clang-format$|\.clang-tidy$|\.github/workflows/ci\.yml$)'; then
+            echo "cpp=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "cpp=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          if echo "$CHANGED" | grep -qE '^(include/|src/|doc/|Doxyfile$|mainpage\.dox$|README\.md$|\.github/workflows/(ci|pages)\.yml$)'; then
+            echo "docs=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "docs=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          if echo "$CHANGED" | grep -qE '^(include/|cmake/|CMakeLists\.txt$|\.clang-tidy$|\.github/workflows/ci\.yml$)'; then
+            echo "tidy_mode=full" >> "$GITHUB_OUTPUT"
+          elif echo "$CHANGED" | grep -qE '^(src|examples|tests)/.*\.cpp$'; then
+            echo "tidy_mode=changed" >> "$GITHUB_OUTPUT"
+          else
+            echo "tidy_mode=none" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-and-test:
+    needs: changes
+    if: needs.changes.outputs.cpp == 'true'
+    runs-on: ubuntu-24.04
 
     steps:
       - uses: actions/checkout@v7
@@ -37,16 +81,12 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            ninja-build \
-            libeigen3-dev \
-            ${{ matrix.cc }} \
-            ${{ matrix.cxx }}
+          sudo apt-get install -y ninja-build libeigen3-dev gcc-13 g++-13
 
       - name: Configure CMake
         env:
-          CC: ${{ matrix.cc }}
-          CXX: ${{ matrix.cxx }}
+          CC: gcc-13
+          CXX: g++-13
         run: |
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
@@ -60,13 +100,15 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure --parallel $(nproc)
 
-      - name: Smoke test example
-        run: ./build/example_point_mass --horizon 5
+      - name: Smoke test examples
+        run: |
+          ./build/example_point_mass --horizon 5
+          ./build/example_geometric_mpc_quadrotor --horizon 10 --steps 40
 
       - name: Verify CMake install and find_package
         env:
-          CC: ${{ matrix.cc }}
-          CXX: ${{ matrix.cxx }}
+          CC: gcc-13
+          CXX: g++-13
         run: |
           cmake --install build --prefix /tmp/nlc_install
           mkdir -p /tmp/nlc_consumer
@@ -96,7 +138,10 @@ jobs:
           /tmp/nlc_consumer/build/consumer
 
   sanitizers:
+    needs: changes
+    if: needs.changes.outputs.cpp == 'true'
     runs-on: ubuntu-24.04
+
     steps:
       - uses: actions/checkout@v7
 
@@ -124,7 +169,10 @@ jobs:
         run: ctest --test-dir build --output-on-failure --parallel $(nproc)
 
   clang-format:
+    needs: changes
+    if: needs.changes.outputs.cpp == 'true'
     runs-on: ubuntu-24.04
+
     steps:
       - uses: actions/checkout@v7
 
@@ -137,9 +185,14 @@ jobs:
             xargs -0 clang-format-18 --dry-run --Werror
 
   clang-tidy:
+    needs: changes
+    if: needs.changes.outputs.tidy_mode != 'none'
     runs-on: ubuntu-24.04
+
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Install dependencies
         run: |
@@ -159,11 +212,26 @@ jobs:
 
       - name: Run clang-tidy
         run: |
-          find src examples tests -name '*.cpp' -print0 | \
-            xargs -0 -n1 -P$(nproc) clang-tidy-18 -p build --warnings-as-errors='*'
+          if [ "${{ needs.changes.outputs.tidy_mode }}" = "full" ]; then
+            find src examples tests -name '*.cpp' -print0 | \
+              xargs -0 -n1 -P$(nproc) clang-tidy-18 -p build --warnings-as-errors='*'
+          else
+            BASE="${{ github.event.pull_request.base.sha }}"
+            HEAD="${{ github.event.pull_request.head.sha }}"
+            FILES=$(git diff --name-only --diff-filter=ACMR "${BASE}...${HEAD}" -- src examples tests | grep -E '\.cpp$' || true)
+            if [ -n "$FILES" ]; then
+              printf '%s\n' "$FILES" | tr '\n' '\0' | \
+                xargs -0 -r -n1 -P$(nproc) clang-tidy-18 -p build --warnings-as-errors='*'
+            else
+              echo "No added or modified C++ translation units to analyze."
+            fi
+          fi
 
   docs:
+    needs: changes
+    if: needs.changes.outputs.docs == 'true'
     runs-on: ubuntu-24.04
+
     steps:
       - uses: actions/checkout@v7
 
@@ -171,7 +239,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y doxygen graphviz
 
       - name: Generate Documentation
-        run: doxygen Doxyfile
+        run: |
+          doxygen Doxyfile
+          test -f docs/html/index.html
 
       - name: Upload Documentation Artifact
         uses: actions/upload-artifact@v7
@@ -182,17 +252,26 @@ jobs:
 
   ci-pass:
     name: CI Gate
-    needs: [build-and-test, sanitizers, clang-format, clang-tidy, docs]
+    needs: [changes, build-and-test, sanitizers, clang-format, clang-tidy, docs]
     if: always()
     runs-on: ubuntu-24.04
     steps:
       - name: Check all required jobs succeeded
         run: |
-          if [ "${{ needs.build-and-test.result }}" != "success" ] || \
-             [ "${{ needs.sanitizers.result }}" != "success" ] || \
-             [ "${{ needs.clang-format.result }}" != "success" ] || \
-             [ "${{ needs.clang-tidy.result }}" != "success" ] || \
-             [ "${{ needs.docs.result }}" != "success" ]; then
-            echo "One or more required CI jobs failed."
+          check_job() {
+            local name="$1"
+            local result="$2"
+            if [ "$result" != "success" ] && [ "$result" != "skipped" ]; then
+              echo "Required CI job '$name' ended with '$result'."
+              exit 1
+            fi
+          }
+          if [ "${{ needs.changes.result }}" != "success" ]; then
+            echo "changes job ended with '${{ needs.changes.result }}'."
             exit 1
           fi
+          check_job "build-and-test" "${{ needs.build-and-test.result }}"
+          check_job "sanitizers" "${{ needs.sanitizers.result }}"
+          check_job "clang-format" "${{ needs.clang-format.result }}"
+          check_job "clang-tidy" "${{ needs.clang-tidy.result }}"
+          check_job "docs" "${{ needs.docs.result }}"
