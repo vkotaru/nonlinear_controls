@@ -10,7 +10,7 @@
  *
  * | Area | Key Types &amp; Functions | Header |
  * |------|---------------------------|--------|
- * | Manifolds &amp; Lie Groups | nonlinear_controls::SO3, nonlinear_controls::TSO3, nonlinear_controls::TSE3, nonlinear_controls::S2, nonlinear_controls::TS2 | `data_types/data_types.hpp` |
+ * | Manifolds &amp; Lie Groups | nonlinear_controls::SO3, nonlinear_controls::SE3, nonlinear_controls::TSO3, nonlinear_controls::TSE3, nonlinear_controls::S2, nonlinear_controls::TS2 | `data_types/data_types.hpp` |
  * | Differential Flatness | nonlinear_controls::FlatOutput, nonlinear_controls::FlatState, nonlinear_controls::flat2state() | `common/flatness.hpp` |
  * | Math &amp; Discretization | `log_so3()`, `exp_so3()`, `tangent_basis()`, `matrix_exp()`, `discretize_zoh()` | `common/utils.hpp`, `common/discretization.hpp` |
  * | Geometric &amp; CLF Controllers | nonlinear_controls::SO3Controller, nonlinear_controls::SE3Controller, nonlinear_controls::SO3Clf | `controls/controllers.h` |

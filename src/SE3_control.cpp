@@ -37,7 +37,7 @@ void SE3Controller::run(double dt, const TSE3& x, const TSE3& xd, Wrench& u) {
   u.force = -position_gains_.kp().cwiseProduct(e_x) - position_gains_.kd().cwiseProduct(e_v);
   u.force += mass_ * (constants::kGravityVector + xd.acceleration);
 
-  SO3Controller::run(dt, x, xd, u.torque);
+  SO3Controller::run(dt, x.extract_tso3(), xd.extract_tso3(), u.torque);
 }
 
 }  // namespace nonlinear_controls

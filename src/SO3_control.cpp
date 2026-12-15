@@ -30,10 +30,10 @@ bool SO3Controller::run(double /*dt*/, const TSO3& x, const TSO3& xd, Eigen::Vec
   const Eigen::Vector3d e_r = errors.head<3>();
   const Eigen::Vector3d e_omega = errors.tail<3>();
 
+  const SO3 r_rel = x.rotation.inverse() * xd.rotation;
   u = -gains_.kp().cwiseProduct(e_r) - gains_.kd().cwiseProduct(e_omega);
   u += x.omega.cross(inertia_ * x.omega);
-  u += -inertia_ * (x.omega.cross(x.rotation.transpose() * xd.rotation * xd.omega) -
-                    x.rotation.transpose() * xd.rotation * xd.d_omega);
+  u += -inertia_ * (x.omega.cross(r_rel * xd.omega) - r_rel * xd.d_omega);
   return true;
 }
 

@@ -12,7 +12,7 @@ A modern C++17 library for nonlinear control systems on Euclidean spaces and Lie
 
 | Area | Key Symbols | Description |
 |------|-------------|-------------|
-| **Manifolds & Lie-Group Utils** | `SO3`, `TSO3`, `TSE3`, `S2`, `TS2`, `log_so3`, `exp_so3`, `tangent_basis`, `matrix_exp` | Configuration-error & tangent-bundle types, Lie-group RKMK4 helpers, and ZOH/RK4/Euler discretization |
+| **Manifolds & Lie-Group Utils** | `SO3`, `SE3`, `TSO3`, `TSE3`, `S2`, `TS2`, `log_so3`, `exp_so3`, `tangent_basis`, `matrix_exp` | Configuration-error & tangent-bundle types, Lie-group RKMK4 helpers, and ZOH/RK4/Euler discretization |
 | **Differential Flatness** | `flat2state`, `unit_vector_derivatives`, `FlatOutput`, `FlatState` | `+Z`-up quadrotor flatness map (`yaw`, `yaw_rate`, `yaw_acceleration`) with singularity checks |
 | **Geometric & CLF-QP Control** | `SO3Controller`, `SE3Controller`, `SO3Clf` | Intrinsic tracking controllers and CLF-QP attitude stabilization via qpOASES |
 | **Linear & Variation MPC** | `MPCQPOases`, `DoubleIntMPC<Dim>`, `SO3VblMPC`, `SE3VblMPC` | Condensed LTI/LTV QP MPC with state & input box bounds |
@@ -227,7 +227,7 @@ After building with `NLC_BUILD_EXAMPLES=ON` (default for top-level builds):
 
 ## Running Tests & Linters
 
-The GoogleTest suite contains 75 tests across 11 test executables:
+The GoogleTest suite contains 76 tests across 11 test executables:
 
 ```bash
 # Run unit tests with AddressSanitizer + UndefinedBehaviorSanitizer
@@ -269,7 +269,7 @@ nonlinear_controls/
 │   ├── dynamics/       # PointMass3D and GeometricDynamicsModel interfaces
 │   └── models/         # Offline geomech-generated C++/Eigen dynamics & Jacobians
 ├── src/                # Library implementations
-├── tests/              # GoogleTest unit tests (11 suites / 75 tests)
+├── tests/              # GoogleTest unit tests (11 suites / 76 tests)
 ├── examples/           # Example applications
 ├── tools/              # Offline geomech -> C++/Eigen codegen tool
 └── scripts/            # Reference MATLAB scripts

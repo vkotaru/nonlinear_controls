@@ -153,10 +153,10 @@ bool SO3VblMPC::run(double /*dt*/, const TSO3& x, const TSO3& xd, Eigen::Vector3
     Logger::info(oss.str());
   }
 
+  const SO3 r_rel = x.rotation.inverse() * xd.rotation;
   u = u_fb;
   u += x.omega.cross(inertia_ * x.omega);
-  u += -inertia_ * (x.omega.cross(x.rotation.transpose() * xd.rotation * xd.omega) -
-                    x.rotation.transpose() * xd.rotation * xd.d_omega);
+  u += -inertia_ * (x.omega.cross(r_rel * xd.omega) - r_rel * xd.d_omega);
   return true;
 }
 
@@ -190,7 +190,7 @@ void SO3VblMPC::set_verbose(bool verbose) {
 }
 
 void SO3VblMPC::update_state(TSO3& state, const Eigen::Vector3d& input) const {
-  state.rotation = SO3(state.rotation * utils::exp_so3(state.omega * dt_));
+  state.rotation = state.rotation * SO3::exp(state.omega * dt_);
   const Eigen::Vector3d d_omega =
       inertia_inv_ * (input - state.omega.cross(inertia_ * state.omega));
   state.omega += d_omega * dt_;

@@ -126,10 +126,12 @@ bool SO3Clf::run(double /*dt*/, const TSO3& x, const TSO3& xd, Eigen::Vector3d& 
   const Eigen::Vector3d e_r = error.head<3>();
   const Eigen::Vector3d e_omega = error.tail<3>();
 
-  const Eigen::Matrix3d d_r = x.rotation * utils::hat(x.omega);
-  const Eigen::Matrix3d d_rc = xd.rotation * utils::hat(xd.omega);
-  const Eigen::Matrix3d m1 = d_rc.transpose() * x.rotation - x.rotation.transpose() * d_rc;
-  const Eigen::Matrix3d m2 = xd.rotation.transpose() * d_r - d_r.transpose() * xd.rotation;
+  const Eigen::Matrix3d& r = x.rotation.matrix();
+  const Eigen::Matrix3d& rc = xd.rotation.matrix();
+  const Eigen::Matrix3d d_r = r * utils::hat(x.omega);
+  const Eigen::Matrix3d d_rc = rc * utils::hat(xd.omega);
+  const Eigen::Matrix3d m1 = d_rc.transpose() * r - r.transpose() * d_rc;
+  const Eigen::Matrix3d m2 = rc.transpose() * d_r - d_r.transpose() * rc;
   const Eigen::Vector3d de_r = 0.5 * (utils::vee(m1) + utils::vee(m2));
 
   v2_ = (0.5 * e_omega.transpose() * inertia_scaled_ * e_omega +
@@ -137,8 +139,7 @@ bool SO3Clf::run(double /*dt*/, const TSO3& x, const TSO3& xd, Eigen::Vector3d& 
             .value();
   lg_v2_ = e_omega.transpose() * inertia_scaled_ + epsilon2_ * e_r.transpose();
   lf_v2_ = ((epsilon2_ * e_omega.transpose() + c2_ * e_r.transpose()) * de_r -
-            lg_v2_ * (d_r.transpose() * xd.rotation * xd.omega +
-                      x.rotation.transpose() * xd.rotation * xd.d_omega))
+            lg_v2_ * (d_r.transpose() * rc * xd.omega + r.transpose() * rc * xd.d_omega))
                .value();
 
   a_[0] = lg_v2_(0, 0);

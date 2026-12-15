@@ -23,7 +23,7 @@ nlc::TSO3 step_attitude(const nlc::TSO3& state, const Eigen::Vector3d& torque,
                         const Eigen::Matrix3d& inertia, const Eigen::Matrix3d& inertia_inv,
                         double dt) {
   nlc::TSO3 next = state;
-  next.rotation = nlc::SO3(state.rotation * nlc::utils::exp_so3(state.omega * dt));
+  next.rotation = state.rotation * nlc::SO3::exp(state.omega * dt);
   const Eigen::Vector3d d_omega = inertia_inv * (torque - state.omega.cross(inertia * state.omega));
   next.omega = state.omega + d_omega * dt;
   return next;
