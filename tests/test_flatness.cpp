@@ -85,7 +85,7 @@ TEST(FlatnessTest, HoverStatesAndDefaultOverload) {
   EXPECT_TRUE(hover_zero.se3.position.isApprox(flat.position, 1.0e-12));
   EXPECT_TRUE(hover_zero.se3.velocity.isZero(1.0e-12));
   EXPECT_TRUE(hover_zero.se3.acceleration.isZero(1.0e-12));
-  EXPECT_TRUE(hover_zero.se3.rotation.isIdentity(1.0e-12));
+  EXPECT_TRUE(hover_zero.se3.rotation.is_identity(1.0e-12));
   EXPECT_TRUE(hover_zero.se3.omega.isZero(1.0e-12));
   EXPECT_TRUE(hover_zero.se3.d_omega.isZero(1.0e-12));
   EXPECT_NEAR(hover_zero.total_thrust, params.mass * params.gravity, 1.0e-12);
@@ -96,7 +96,7 @@ TEST(FlatnessTest, HoverStatesAndDefaultOverload) {
   static constexpr double kYaw = 1.0471975511965976;  // pi / 3
   flat.yaw = kYaw;
   const nlc::FlatState hover_yaw = nlc::flat2state(flat, params);
-  EXPECT_TRUE(hover_yaw.se3.rotation.isApprox(nlc::utils::rotm_z(kYaw), 1.0e-12));
+  EXPECT_TRUE(hover_yaw.se3.rotation.matrix().isApprox(nlc::utils::rotm_z(kYaw), 1.0e-12));
   EXPECT_TRUE(hover_yaw.se3.omega.isZero(1.0e-12));
   EXPECT_TRUE(hover_yaw.se3.d_omega.isZero(1.0e-12));
   EXPECT_NEAR(hover_yaw.total_thrust, params.mass * params.gravity, 1.0e-12);
@@ -128,7 +128,7 @@ TEST(FlatnessTest, PureYawRateAndAcceleration) {
   const Eigen::Vector3d expected_moment =
       (params.inertia * expected_omega_dot) + expected_omega.cross(params.inertia * expected_omega);
 
-  EXPECT_TRUE(state.se3.rotation.isApprox(nlc::utils::rotm_z(flat.yaw), 1.0e-12));
+  EXPECT_TRUE(state.se3.rotation.matrix().isApprox(nlc::utils::rotm_z(flat.yaw), 1.0e-12));
   EXPECT_TRUE(state.se3.omega.isApprox(expected_omega, 1.0e-12));
   EXPECT_TRUE(state.se3.d_omega.isApprox(expected_omega_dot, 1.0e-12));
   EXPECT_NEAR(state.total_thrust, params.mass * params.gravity, 1.0e-12);
@@ -187,13 +187,14 @@ TEST(FlatnessTest, UnitVectorAndKinematicCentralDifferenceChecks) {
     const nlc::FlatState s_m2 =
         nlc::flat2state(evaluate_figure_eight_with_yaw(t - 2.0 * kStep), params);
 
-    const Eigen::Matrix3d r = s0.se3.rotation;
+    const Eigen::Matrix3d& r = s0.se3.rotation.matrix();
     EXPECT_TRUE((r.transpose() * r).isIdentity(1.0e-12));
     EXPECT_NEAR(r.determinant(), 1.0, 1.0e-12);
 
-    const Eigen::Matrix3d r_dot_fd = (-s_p2.se3.rotation + (8.0 * s_p1.se3.rotation) -
-                                      (8.0 * s_m1.se3.rotation) + s_m2.se3.rotation) /
-                                     (12.0 * kStep);
+    const Eigen::Matrix3d r_dot_fd =
+        (-s_p2.se3.rotation.matrix() + (8.0 * s_p1.se3.rotation.matrix()) -
+         (8.0 * s_m1.se3.rotation.matrix()) + s_m2.se3.rotation.matrix()) /
+        (12.0 * kStep);
     const Eigen::Matrix3d r_dot_analytic = r * nlc::utils::hat(s0.se3.omega);
     EXPECT_LT((r_dot_analytic - r_dot_fd).norm(), 1.0e-9);
 
@@ -286,7 +287,8 @@ TEST(FlatnessTest, ClosedLoopGeometricMpcFigureEightTracking) {
   const nlc::FlatState x0_ref = nlc::flat2state(evaluate_figure_eight_with_yaw(0.0), flat_params);
   Eigen::VectorXd state = nlc::models::QuadrotorModel::pack_state(
       x0_ref.se3.position + Eigen::Vector3d(0.15, -0.12, -0.1),
-      x0_ref.se3.rotation * nlc::utils::rotm_zyx(Eigen::Vector3d(0.08, -0.06, 0.07)),
+      (x0_ref.se3.rotation * nlc::SO3(nlc::utils::rotm_zyx(Eigen::Vector3d(0.08, -0.06, 0.07))))
+          .matrix(),
       x0_ref.se3.velocity, x0_ref.se3.omega);
   const double initial_pos_err = (state.segment<3>(0) - x0_ref.se3.position).norm();
 

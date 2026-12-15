@@ -17,16 +17,28 @@ public:
   /// @brief Default construct as \f$[0, 0, 1]^T\f$.
   S2() = default;
 
+  /// @brief Construct from a base `Sn<double, 3>` value.
+  explicit S2(const Base& base) : Base(base) {}
+
   /// @brief Construct from a 3D Eigen vector expression.
   template <typename OtherDerived>
   explicit S2(const Eigen::MatrixBase<OtherDerived>& other) : Base(other) {}
 
-  /// @brief Assign from a 3D Eigen vector expression.
-  template <typename OtherDerived>
-  S2& operator=(const Eigen::MatrixBase<OtherDerived>& other) {
-    Base::operator=(other);
-    return *this;
+  /// @brief Return canonical unit Z vector \f$[0, 0, 1]^T\f$.
+  [[nodiscard]] static S2 unit_z() { return S2(Eigen::Vector3d::UnitZ()); }
+
+  /// @brief Project a non-zero finite 3D vector onto \f$S^2\f$.
+  [[nodiscard]] static S2 project(const Eigen::Vector3d& vec, double min_norm = 1.0e-12) {
+    return S2(Base::project(vec, min_norm));
   }
+
+  /// @brief Return a normalized copy projected onto \f$S^2\f$.
+  [[nodiscard]] S2 projected(double min_norm = 1.0e-12) const {
+    return project(vector(), min_norm);
+  }
+
+  /// @brief Return antipodal point \f$-q \in S^2\f$.
+  [[nodiscard]] S2 operator-() const { return S2(-vector()); }
 
   /**
    * @brief Compute attitude error on \f$S^2\f$ as \f$e_q = q_d \times q\f$.
@@ -37,6 +49,11 @@ public:
   template <typename T1, typename T2>
   static Eigen::Vector3d error(const Eigen::MatrixBase<T1>& q, const Eigen::MatrixBase<T2>& q_d) {
     return Eigen::Vector3d(q_d).cross(Eigen::Vector3d(q));
+  }
+
+  /// @brief Compute error \f$e_q = q_d \times q\f$ between two @ref S2 vectors.
+  [[nodiscard]] static Eigen::Vector3d error(const S2& q, const S2& q_d) {
+    return q_d.vector().cross(q.vector());
   }
 
   /// @brief Compute error \f$e_q = q_d \times q\f$ with respect to @p other.
@@ -53,13 +70,13 @@ public:
     return 1.0 - q.dot(q_d);
   }
 
+  /// @brief Compute scalar configuration error between two @ref S2 vectors.
+  [[nodiscard]] static double config_error(const S2& q, const S2& q_d) { return 1.0 - q.dot(q_d); }
+
   /// @brief Compute scalar configuration error with respect to @p other.
   [[nodiscard]] double config_error(const S2& other) const {
     return S2::config_error(*this, other);
   }
-
-  /// @brief Return canonical unit Z vector \f$[0, 0, 1]^T\f$.
-  static S2 unit_z() { return S2(Eigen::Vector3d::UnitZ()); }
 };
 
 /**
@@ -68,13 +85,6 @@ public:
 class TS2 {
 public:
   EIGEN_MAKE_ALIGNED_OPERATOR_NEW
-
-  TS2() = default;
-  TS2(const TS2&) = default;
-  TS2(TS2&&) noexcept = default;
-  TS2& operator=(const TS2&) = default;
-  TS2& operator=(TS2&&) noexcept = default;
-  ~TS2() = default;
 
   S2 q{S2::unit_z()};                                ///< Unit direction vector on \f$S^2\f$
   Eigen::Vector3d dq{Eigen::Vector3d::Zero()};       ///< Time derivative \f$\dot{q}\f$
@@ -97,7 +107,9 @@ public:
   }
 
   /// @brief Shorthand for @ref error.
-  Eigen::Matrix<double, 6, 1> operator-(const TS2& other) const { return error(other); }
+  [[nodiscard]] Eigen::Matrix<double, 6, 1> operator-(const TS2& other) const {
+    return error(other);
+  }
 };
 
 }  // namespace nonlinear_controls

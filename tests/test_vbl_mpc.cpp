@@ -186,7 +186,7 @@ TEST(SE3VblMPCTest, ValidationAndClosedLoopNonUnitMass) {
     x.position += x.velocity * dt + 0.5 * accel * dt * dt;
     x.velocity += accel * dt;
 
-    x.rotation = nlc::SO3(x.rotation * nlc::utils::exp_so3(x.omega * dt));
+    x.rotation = x.rotation * nlc::SO3::exp(x.omega * dt);
     const Eigen::Vector3d d_omega = inertia_inv * (u.torque - x.omega.cross(inertia * x.omega));
     x.omega += d_omega * dt;
   }
